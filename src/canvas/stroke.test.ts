@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_PEN_STYLE,
+  HIGHLIGHTER_OPACITY,
   buildStrokeSvgPath,
   clampPressure,
   computeStrokeBounds,
   createStrokeOptions,
+  createStrokeStyle,
   getSvgPathFromStroke,
   normalizePointerType,
 } from './stroke.ts';
@@ -20,6 +22,19 @@ describe('stroke generation and pressure handling', () => {
     expect(mouseOptions.simulatePressure).toBe(true);
     expect(touchOptions.simulatePressure).toBe(true);
     expect(touchOptions.last).toBe(false);
+  });
+
+  it('creates distinct styles for pen and semi-transparent highlighter', () => {
+    const penStyle = createStrokeStyle('pen', '#2563eb', 6);
+    const hlStyle = createStrokeStyle('highlighter', '#eab308', 24);
+
+    expect(penStyle.opacity).toBe(1);
+    expect(penStyle.color).toBe('#2563eb');
+    expect(penStyle.size).toBe(6);
+
+    expect(hlStyle.opacity).toBe(HIGHLIGHTER_OPACITY);
+    expect(hlStyle.thinning).toBeLessThan(penStyle.thinning);
+    expect(hlStyle.size).toBe(24);
   });
 
   it('normalizes pointerType and clamps pressure safely', () => {
