@@ -1,10 +1,11 @@
+import { memo } from 'react';
 import type { DebugTelemetry } from '../canvas/types.ts';
 
 interface DebugHudProps {
   telemetry: DebugTelemetry;
 }
 
-export function DebugHud({ telemetry }: DebugHudProps) {
+export const DebugHud = memo(function DebugHud({ telemetry }: DebugHudProps) {
   const pressurePercent = Math.round(telemetry.pressure * 100);
   const isPen = telemetry.pointerType === 'pen';
 
@@ -46,4 +47,4 @@ export function DebugHud({ telemetry }: DebugHudProps) {
       </div>
     </aside>
   );
-}
+});
