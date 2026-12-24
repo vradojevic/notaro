@@ -1,14 +1,44 @@
 import { getStroke, type StrokeOptions } from 'perfect-freehand';
 import type {
   BoundingBox,
+  InkTool,
   InputPointerType,
+  RenderStroke,
+  StrokeData,
   StrokePoint,
   StrokeStyle,
 } from './types.ts';
 
+export interface ColorPreset {
+  readonly name: string;
+  readonly value: string;
+}
+
+export const COLOR_PRESETS: readonly ColorPreset[] = [
+  { name: 'Ink Black', value: '#18181b' },
+  { name: 'Chalk White', value: '#f4f4f5' },
+  { name: 'Cobalt Blue', value: '#2563eb' },
+  { name: 'Crimson Red', value: '#dc2626' },
+  { name: 'Forest Green', value: '#16a34a' },
+  { name: 'Amber Yellow', value: '#eab308' },
+];
+
+export const PEN_SIZE_PRESETS = [2, 4, 8] as const;
+export const HIGHLIGHTER_SIZE_PRESETS = [14, 22, 34] as const;
+
+export const PEN_SIZE_RANGE = { min: 1, max: 20, step: 0.5 } as const;
+export const HIGHLIGHTER_SIZE_RANGE = { min: 8, max: 48, step: 1 } as const;
+
+export const DEFAULT_PEN_COLOR = '#18181b';
+export const DEFAULT_HIGHLIGHTER_COLOR = '#eab308';
+export const DEFAULT_PEN_SIZE = 4;
+export const DEFAULT_HIGHLIGHTER_SIZE = 22;
+export const HIGHLIGHTER_OPACITY = 0.36;
+
 export const DEFAULT_PEN_STYLE: StrokeStyle = {
-  color: '#1b1b1f',
-  size: 4,
+  color: DEFAULT_PEN_COLOR,
+  size: DEFAULT_PEN_SIZE,
+  opacity: 1,
   thinning: 0.6,
   smoothing: 0.5,
   streamline: 0.35,
@@ -20,6 +50,35 @@ const EMPTY_BOUNDS: BoundingBox = {
   maxX: 0,
   maxY: 0,
 };
+
+/**
+ * Builds a StrokeStyle tailored for either Pen or Highlighter.
+ */
+export function createStrokeStyle(
+  tool: InkTool,
+  color: string,
+  size: number,
+): StrokeStyle {
+  if (tool === 'highlighter') {
+    return {
+      color,
+      size,
+      opacity: HIGHLIGHTER_OPACITY,
+      thinning: 0.12,
+      smoothing: 0.6,
+      streamline: 0.45,
+    };
+  }
+
+  return {
+    color,
+    size,
+    opacity: 1,
+    thinning: 0.6,
+    smoothing: 0.5,
+    streamline: 0.35,
+  };
+}
 
 /**
  * Clamps incoming pointer pressure into [0, 1].
@@ -174,4 +233,24 @@ export function computeStrokeBounds(
     maxX: maxX + padding,
     maxY: maxY + padding,
   };
+}
+
+/**
+ * Hydrates a pure serialized StrokeData object into a RenderStroke with a cached
+ * world-space Path2D. Called once on note load so zoom/pan never recomputes paths.
+ */
+export function hydrateRenderStroke(data: StrokeData): RenderStroke {
+  return {
+    ...data,
+    path2d: buildStrokePath2D(data.points, data.pointerType, data.style, true),
+  };
+}
+
+/**
+ * Strips runtime-only Path2D handles from RenderStroke entries for clean JSON persistence.
+ */
+export function toSerializableStrokes(
+  strokes: readonly RenderStroke[],
+): StrokeData[] {
+  return strokes.map(({ path2d: _ignored, ...serializable }) => serializable);
 }
