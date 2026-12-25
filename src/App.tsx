@@ -1,8 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CanvasViewport,
+  type CanvasDocumentSnapshot,
   type CanvasViewportHandle,
 } from './canvas/CanvasViewport.tsx';
+import {
+  hydrateRenderImage,
+  prepareImageFromBlob,
+} from './canvas/imageLoader.ts';
+import {
+  INITIAL_TOOL_STATE,
+  selectToolState,
+  toggleToolByShortcut,
+  type ToolSelectionState,
+} from './canvas/toolState.ts';
 import {
   DEFAULT_HIGHLIGHTER_COLOR,
   DEFAULT_HIGHLIGHTER_SIZE,
@@ -16,15 +27,24 @@ import type {
   InkTool,
   NoteBackground,
   PaperTheme,
-  StrokeData,
+  RenderImage,
+  SelectionSummary,
   ToolMode,
 } from './canvas/types.ts';
 import { DebugHud } from './components/DebugHud.tsx';
 import { FloatingToolbar } from './components/FloatingToolbar.tsx';
 import { NotesSidebar, type SaveStatus } from './components/NotesSidebar.tsx';
+import { SelectionActionBar } from './components/SelectionActionBar.tsx';
+import { SettingsModal } from './components/SettingsModal.tsx';
+import {
+  loadShortcuts,
+  saveShortcuts,
+  type ShortcutMap,
+} from './settings/shortcuts.ts';
 import {
   DEFAULT_NOTE_BACKGROUND,
   createEmptyNote,
+  createNoteId,
   createNoteStorage,
   sortNoteSummaries,
   toNoteSummary,
@@ -48,13 +68,21 @@ const INITIAL_HISTORY: HistoryStatus = {
   canRedo: false,
 };
 
+const INITIAL_SELECTION: SelectionSummary = {
+  strokeCount: 0,
+  imageCount: 0,
+  screenBounds: null,
+};
+
 export function App() {
   const storage = useMemo(() => createNoteStorage(), []);
   const viewportRef = useRef<CanvasViewportHandle | null>(null);
 
   // Tool & ink style state (Pen and Highlighter keep independent color & thickness)
-  const [tool, setTool] = useState<ToolMode>('pen');
-  const [lastInkTool, setLastInkTool] = useState<InkTool>('pen');
+  const [toolState, setToolState] =
+    useState<ToolSelectionState>(INITIAL_TOOL_STATE);
+  const tool = toolState.tool;
+  const lastWritingTool: InkTool = toolState.lastWritingTool;
   const [penColor, setPenColor] = useState<string>(DEFAULT_PEN_COLOR);
   const [penSize, setPenSize] = useState<number>(DEFAULT_PEN_SIZE);
   const [highlighterColor, setHighlighterColor] = useState<string>(
@@ -64,9 +92,15 @@ export function App() {
     DEFAULT_HIGHLIGHTER_SIZE,
   );
 
-  // Canvas HUD & History state
+  // Canvas HUD, History, and Selection state
   const [telemetry, setTelemetry] = useState<DebugTelemetry>(INITIAL_TELEMETRY);
   const [history, setHistory] = useState<HistoryStatus>(INITIAL_HISTORY);
+  const [selection, setSelection] = useState<SelectionSummary>(INITIAL_SELECTION);
+  const [imageCount, setImageCount] = useState<number>(0);
+
+  // Settings & Customizable Shortcuts state
+  const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
+  const [shortcuts, setShortcuts] = useState<ShortcutMap>(() => loadShortcuts());
 
   // Notes & Sidebar state
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(false);
@@ -82,13 +116,21 @@ export function App() {
   const activeNoteRef = useRef<NoteDocument | null>(null);
   const isDirtyRef = useRef<boolean>(false);
   const saveTimerRef = useRef<number | null>(null);
+  const activeObjectUrlsRef = useRef<string[]>([]);
 
   const activeInkTool: InkTool =
-    tool === 'highlighter' ? 'highlighter' : tool === 'pen' ? 'pen' : lastInkTool;
+    tool === 'highlighter' ? 'highlighter' : tool === 'pen' ? 'pen' : lastWritingTool;
   const activeInkColor =
     activeInkTool === 'highlighter' ? highlighterColor : penColor;
   const activeInkSize =
     activeInkTool === 'highlighter' ? highlighterSize : penSize;
+
+  const revokeActiveObjectUrls = useCallback(() => {
+    for (const url of activeObjectUrlsRef.current) {
+      URL.revokeObjectURL(url);
+    }
+    activeObjectUrlsRef.current = [];
+  }, []);
 
   const upsertNoteSummary = useCallback((note: NoteDocument) => {
     const summary = toNoteSummary(note);
@@ -139,15 +181,38 @@ export function App() {
     [flushSave, upsertNoteSummary],
   );
 
-  const applyActiveNote = useCallback((note: NoteDocument) => {
-    activeNoteRef.current = note;
-    isDirtyRef.current = false;
-    setActiveNoteId(note.id);
-    setActiveNoteTitle(note.title);
-    setBackground(note.background);
-    setSaveStatus('saved');
-    viewportRef.current?.loadStrokes(note.strokes);
-  }, []);
+  const applyActiveNote = useCallback(
+    async (note: NoteDocument) => {
+      revokeActiveObjectUrls();
+
+      const hydratedImages: RenderImage[] = [];
+      for (let i = 0; i < note.images.length; i += 1) {
+        const imgData = note.images[i];
+        if (!imgData) continue;
+        try {
+          const bytes = await storage.loadAsset(imgData.assetFile);
+          if (!bytes) continue;
+          const hydrated = await hydrateRenderImage(imgData, bytes);
+          if (hydrated.objectUrl) {
+            activeObjectUrlsRef.current.push(hydrated.objectUrl);
+          }
+          hydratedImages.push(hydrated);
+        } catch {
+          // Skip missing or unreadable image assets gracefully
+        }
+      }
+
+      activeNoteRef.current = note;
+      isDirtyRef.current = false;
+      setActiveNoteId(note.id);
+      setActiveNoteTitle(note.title);
+      setBackground(note.background);
+      setImageCount(hydratedImages.length);
+      setSaveStatus('saved');
+      viewportRef.current?.loadDocument(note.strokes, hydratedImages);
+    },
+    [revokeActiveObjectUrls, storage],
+  );
 
   // Load initial notes from Documents/Notaro (or browser storage fallback)
   useEffect(() => {
@@ -164,22 +229,21 @@ export function App() {
           if (cancelled) return;
 
           if (firstNote) {
-            applyActiveNote(firstNote);
+            await applyActiveNote(firstNote);
             return;
           }
         }
 
-        // No saved notes yet: create and persist an initial note
         const initial = createEmptyNote('Untitled Note', DEFAULT_NOTE_BACKGROUND);
         await storage.saveNote(initial);
         if (cancelled) return;
         setNotes([toNoteSummary(initial)]);
-        applyActiveNote(initial);
+        await applyActiveNote(initial);
       } catch {
         if (cancelled) return;
         const fallback = createEmptyNote('Untitled Note', DEFAULT_NOTE_BACKGROUND);
         setNotes([toNoteSummary(fallback)]);
-        applyActiveNote(fallback);
+        await applyActiveNote(fallback);
         setSaveStatus('error');
       }
     };
@@ -188,8 +252,9 @@ export function App() {
 
     return () => {
       cancelled = true;
+      revokeActiveObjectUrls();
     };
-  }, [applyActiveNote, storage]);
+  }, [applyActiveNote, revokeActiveObjectUrls, storage]);
 
   // Flush pending auto-save before page/window closes or hides
   useEffect(() => {
@@ -210,51 +275,125 @@ export function App() {
     };
   }, [flushSave]);
 
+  const insertImageBlob = useCallback(
+    async (blob: Blob) => {
+      const viewport = viewportRef.current;
+      if (!viewport) return;
+
+      const { camera, width, height } = viewport.getCameraAndViewport();
+      const id = createNoteId();
+      const prepared = await prepareImageFromBlob(
+        blob,
+        id,
+        width,
+        height,
+        camera,
+      );
+      if (!prepared) {
+        return;
+      }
+
+      await storage.saveAsset(prepared.renderImage.assetFile, prepared.bytes);
+      if (prepared.renderImage.objectUrl) {
+        activeObjectUrlsRef.current.push(prepared.renderImage.objectUrl);
+      }
+      viewport.addImage(prepared.renderImage);
+    },
+    [storage],
+  );
+
+  // Global Ctrl+V clipboard image paste listener (supports Windows Win+Shift+S screenshots)
+  useEffect(() => {
+    const handlePaste = (event: ClipboardEvent) => {
+      if (
+        event.target instanceof HTMLElement &&
+        (event.target.tagName === 'INPUT' ||
+          event.target.tagName === 'TEXTAREA' ||
+          event.target.isContentEditable)
+      ) {
+        return;
+      }
+
+      const items = event.clipboardData?.items;
+      if (!items) return;
+
+      for (let i = 0; i < items.length; i += 1) {
+        const item = items[i];
+        if (!item || item.kind !== 'file') continue;
+        if (
+          item.type === 'image/png' ||
+          item.type === 'image/jpeg' ||
+          item.type === 'image/webp'
+        ) {
+          const blob = item.getAsFile();
+          if (blob) {
+            event.preventDefault();
+            void insertImageBlob(blob);
+            return;
+          }
+        }
+      }
+    };
+
+    window.addEventListener('paste', handlePaste);
+    return () => {
+      window.removeEventListener('paste', handlePaste);
+    };
+  }, [insertImageBlob]);
+
   const handleSelectTool = useCallback((nextTool: ToolMode) => {
-    setTool(nextTool);
-    if (nextTool === 'pen' || nextTool === 'highlighter') {
-      setLastInkTool(nextTool);
-    }
+    setToolState((prev) => selectToolState(prev, nextTool));
+  }, []);
+
+  const handleToggleToolShortcut = useCallback((targetTool: ToolMode) => {
+    setToolState((prev) => toggleToolByShortcut(prev, targetTool));
+  }, []);
+
+  const handleChangeShortcuts = useCallback((next: ShortcutMap) => {
+    setShortcuts(next);
+    saveShortcuts(next);
   }, []);
 
   const handleSelectColor = useCallback(
     (color: string) => {
       const targetInkTool =
-        tool === 'pen' || tool === 'highlighter' ? tool : lastInkTool;
+        tool === 'pen' || tool === 'highlighter' ? tool : lastWritingTool;
       if (targetInkTool === 'highlighter') {
         setHighlighterColor(color);
       } else {
         setPenColor(color);
       }
       if (tool !== 'pen' && tool !== 'highlighter') {
-        setTool(targetInkTool);
+        setToolState((prev) => selectToolState(prev, targetInkTool));
       }
     },
-    [lastInkTool, tool],
+    [lastWritingTool, tool],
   );
 
   const handleSelectSize = useCallback(
     (size: number) => {
       const targetInkTool =
-        tool === 'pen' || tool === 'highlighter' ? tool : lastInkTool;
+        tool === 'pen' || tool === 'highlighter' ? tool : lastWritingTool;
       if (targetInkTool === 'highlighter') {
         setHighlighterSize(size);
       } else {
         setPenSize(size);
       }
     },
-    [lastInkTool, tool],
+    [lastWritingTool, tool],
   );
 
-  const handleStrokesChange = useCallback(
-    (strokes: StrokeData[]) => {
+  const handleDocumentChange = useCallback(
+    (snapshot: CanvasDocumentSnapshot) => {
+      setImageCount(snapshot.images.length);
       const current = activeNoteRef.current;
       if (!current) {
         return;
       }
       scheduleAutoSave({
         ...current,
-        strokes,
+        strokes: snapshot.strokes,
+        images: snapshot.images,
         updatedAt: Date.now(),
       });
     },
@@ -293,15 +432,8 @@ export function App() {
         }
         return next;
       });
-
-      // Automatically flip default black/white ink for legibility when switching paper theme
-      if (theme === 'dark' && penColor.toLowerCase() === '#18181b') {
-        setPenColor('#f4f4f5');
-      } else if (theme === 'light' && penColor.toLowerCase() === '#f4f4f5') {
-        setPenColor('#18181b');
-      }
     },
-    [penColor, scheduleAutoSave],
+    [scheduleAutoSave],
   );
 
   const handleCreateNote = useCallback(async () => {
@@ -310,7 +442,7 @@ export function App() {
     const newNote = createEmptyNote(`Note ${nextNumber}`, background);
     await storage.saveNote(newNote);
     upsertNoteSummary(newNote);
-    applyActiveNote(newNote);
+    await applyActiveNote(newNote);
   }, [applyActiveNote, background, flushSave, notes.length, storage, upsertNoteSummary]);
 
   const handleSelectNote = useCallback(
@@ -321,7 +453,7 @@ export function App() {
       await flushSave();
       const loaded = await storage.loadNote(id);
       if (loaded) {
-        applyActiveNote(loaded);
+        await applyActiveNote(loaded);
       }
     },
     [activeNoteId, applyActiveNote, flushSave, storage],
@@ -366,6 +498,22 @@ export function App() {
         await flushSave();
       }
 
+      // Clean up binary image assets owned by the deleted note
+      const toDelete =
+        id === activeNoteRef.current?.id
+          ? activeNoteRef.current
+          : await storage.loadNote(id);
+      if (toDelete) {
+        const uniqueAssets = new Set(toDelete.images.map((img) => img.assetFile));
+        for (const assetFile of uniqueAssets) {
+          try {
+            await storage.deleteAsset(assetFile);
+          } catch {
+            // Ignore cleanup failure
+          }
+        }
+      }
+
       await storage.deleteNote(id);
       const remaining = notes.filter((n) => n.id !== id);
       setNotes(remaining);
@@ -377,18 +525,36 @@ export function App() {
       if (remaining.length > 0 && remaining[0]) {
         const nextLoaded = await storage.loadNote(remaining[0].id);
         if (nextLoaded) {
-          applyActiveNote(nextLoaded);
+          await applyActiveNote(nextLoaded);
           return;
         }
       }
 
-      // Ensure at least one active note always exists
       const fresh = createEmptyNote('Untitled Note', background);
       await storage.saveNote(fresh);
       setNotes([toNoteSummary(fresh)]);
-      applyActiveNote(fresh);
+      await applyActiveNote(fresh);
     },
     [activeNoteId, applyActiveNote, background, flushSave, notes, storage],
+  );
+
+  const handleRecolorSelection = useCallback((color: string) => {
+    viewportRef.current?.recolorSelection(color);
+  }, []);
+
+  const handleDuplicateSelection = useCallback(() => {
+    viewportRef.current?.duplicateSelection();
+  }, []);
+
+  const handleDeleteSelection = useCallback(() => {
+    viewportRef.current?.deleteSelection();
+  }, []);
+
+  const handleInsertImageFile = useCallback(
+    (file: File) => {
+      void insertImageBlob(file);
+    },
+    [insertImageBlob],
   );
 
   const handleUndo = useCallback(() => {
@@ -421,10 +587,22 @@ export function App() {
         inkColor={activeInkColor}
         inkSize={activeInkSize}
         background={background}
+        shortcuts={shortcuts}
+        shortcutsDisabled={settingsOpen}
         onSelectTool={handleSelectTool}
+        onToggleToolShortcut={handleToggleToolShortcut}
         onTelemetryChange={setTelemetry}
         onHistoryChange={setHistory}
-        onStrokesChange={handleStrokesChange}
+        onSelectionChange={setSelection}
+        onDocumentChange={handleDocumentChange}
+      />
+
+      <SelectionActionBar
+        selection={selection}
+        shortcuts={shortcuts}
+        onRecolor={handleRecolorSelection}
+        onDuplicate={handleDuplicateSelection}
+        onDelete={handleDeleteSelection}
       />
 
       <NotesSidebar
@@ -456,17 +634,51 @@ export function App() {
         inkSize={activeInkSize}
         background={background}
         history={history}
+        shortcuts={shortcuts}
         isSpacePanning={telemetry.isSpacePanning}
-        strokeCount={telemetry.strokeCount}
+        hasContent={telemetry.strokeCount > 0 || imageCount > 0}
         onSelectTool={handleSelectTool}
         onSelectColor={handleSelectColor}
         onSelectSize={handleSelectSize}
         onChangeBackground={handleChangeBackgroundPattern}
         onChangeTheme={handleChangePaperTheme}
+        onInsertImageFile={handleInsertImageFile}
         onUndo={handleUndo}
         onRedo={handleRedo}
         onClear={handleClear}
         onResetView={handleResetView}
+      />
+
+      <button
+        type="button"
+        className="settings-trigger-btn"
+        title="Options & Shortcuts"
+        aria-label="Options and Shortcuts"
+        onClick={(e) => {
+          setSettingsOpen(true);
+          e.currentTarget.blur();
+        }}
+      >
+        <svg
+          className="toolbar-icon"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.9"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" />
+          <circle cx="12" cy="12" r="3" />
+        </svg>
+      </button>
+
+      <SettingsModal
+        isOpen={settingsOpen}
+        shortcuts={shortcuts}
+        onChangeShortcuts={handleChangeShortcuts}
+        onClose={() => setSettingsOpen(false)}
       />
 
       <DebugHud telemetry={telemetry} />

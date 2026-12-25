@@ -1,5 +1,7 @@
 import type {
   CanvasBackground,
+  CanvasImageData,
+  ImageMimeType,
   InkTool,
   NoteBackground,
   PaperTheme,
@@ -19,6 +21,7 @@ export const DEFAULT_NOTE_BACKGROUND: NoteBackground = {
 
 /**
  * Serialized note JSON schema saved to Documents/Notaro/<id>.json.
+ * Binary image assets live in Documents/Notaro/assets/<assetFile>.
  */
 export interface NoteDocument {
   readonly id: string;
@@ -27,6 +30,7 @@ export interface NoteDocument {
   readonly updatedAt: number;
   readonly background: NoteBackground;
   readonly strokes: readonly StrokeData[];
+  readonly images: readonly CanvasImageData[];
 }
 
 export interface NoteSummary {
@@ -44,6 +48,9 @@ export interface NoteStorage {
   loadNote(id: string): Promise<NoteDocument | null>;
   saveNote(note: NoteDocument): Promise<void>;
   deleteNote(id: string): Promise<void>;
+  saveAsset(assetFile: string, bytes: Uint8Array): Promise<void>;
+  loadAsset(assetFile: string): Promise<Uint8Array | null>;
+  deleteAsset(assetFile: string): Promise<void>;
 }
 
 let fallbackIdCounter = 0;
@@ -68,6 +75,7 @@ export function createEmptyNote(
     updatedAt: now,
     background: { ...background },
     strokes: [],
+    images: [],
   };
 }
 
@@ -96,6 +104,10 @@ function isValidPattern(value: unknown): value is CanvasBackground {
 
 function isValidTheme(value: unknown): value is PaperTheme {
   return value === 'light' || value === 'dark';
+}
+
+function isValidImageMime(value: unknown): value is ImageMimeType {
+  return value === 'image/png' || value === 'image/jpeg' || value === 'image/webp';
 }
 
 function parseBackground(raw: unknown): NoteBackground {
@@ -190,9 +202,46 @@ function parseStroke(raw: unknown): StrokeData | null {
   };
 }
 
+function parseCanvasImage(raw: unknown): CanvasImageData | null {
+  if (!raw || typeof raw !== 'object') {
+    return null;
+  }
+  const obj = raw as Record<string, unknown>;
+  if (
+    typeof obj.id !== 'string' ||
+    typeof obj.assetFile !== 'string' ||
+    !isValidImageMime(obj.mimeType) ||
+    typeof obj.x !== 'number' ||
+    typeof obj.y !== 'number' ||
+    typeof obj.width !== 'number' ||
+    typeof obj.height !== 'number'
+  ) {
+    return null;
+  }
+
+  return {
+    id: obj.id,
+    assetFile: obj.assetFile,
+    mimeType: obj.mimeType,
+    x: obj.x,
+    y: obj.y,
+    width: Math.max(1, obj.width),
+    height: Math.max(1, obj.height),
+    naturalWidth:
+      typeof obj.naturalWidth === 'number' && obj.naturalWidth > 0
+        ? obj.naturalWidth
+        : obj.width,
+    naturalHeight:
+      typeof obj.naturalHeight === 'number' && obj.naturalHeight > 0
+        ? obj.naturalHeight
+        : obj.height,
+    createdAt: typeof obj.createdAt === 'number' ? obj.createdAt : Date.now(),
+  };
+}
+
 /**
  * Safely parses and validates a serialized NoteDocument JSON string.
- * Returns null if the JSON is malformed or missing an id.
+ * Backward compatible with Phase 2 notes that omit the `images` field.
  */
 export function parseNoteDocument(jsonText: string): NoteDocument | null {
   let parsed: unknown;
@@ -221,6 +270,16 @@ export function parseNoteDocument(jsonText: string): NoteDocument | null {
     }
   }
 
+  const images: CanvasImageData[] = [];
+  if (Array.isArray(obj.images)) {
+    for (let i = 0; i < obj.images.length; i += 1) {
+      const image = parseCanvasImage(obj.images[i]);
+      if (image) {
+        images.push(image);
+      }
+    }
+  }
+
   return {
     id: obj.id,
     title:
@@ -231,6 +290,7 @@ export function parseNoteDocument(jsonText: string): NoteDocument | null {
     updatedAt: typeof obj.updatedAt === 'number' ? obj.updatedAt : now,
     background: parseBackground(obj.background),
     strokes,
+    images,
   };
 }
 
@@ -246,6 +306,7 @@ export function serializeNoteDocument(note: NoteDocument): string {
       updatedAt: note.updatedAt,
       background: note.background,
       strokes: note.strokes,
+      images: note.images,
     },
     null,
     2,

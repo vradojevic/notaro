@@ -3,24 +3,48 @@ import {
   memo,
   useEffect,
   useImperativeHandle,
-  useMemo,
   useRef,
   useState,
 } from 'react';
+import {
+  CanvasCursorOverlay,
+  ERASER_SCREEN_RADIUS_PX,
+} from '../components/CanvasCursorOverlay.tsx';
 import {
   DEFAULT_CAMERA,
   ZOOM_SENSITIVITY,
   panCamera,
   screenToWorld,
+  worldToScreen,
   zoomAtPoint,
 } from './camera.ts';
-import { getViewportCursor } from './cursor.ts';
-import { StrokeHistory, type RemovedEntry } from './history.ts';
-import { doesEraserSegmentHitStroke } from './hitTest.ts';
 import {
+  CanvasHistory,
+  type RemovedEntry,
+  type ReplacedEntry,
+} from './history.ts';
+import { doesEraserSegmentHitStroke } from './hitTest.ts';
+import { toSerializableImages } from './imageLoader.ts';
+import { StrokeInputFilter } from './inputFilter.ts';
+import {
+  computeProportionalScale,
+  duplicateRenderImage,
+  duplicateRenderStroke,
+  getSelectionBounds,
+  hitTestImageAtPoint,
+  hitTestSelection,
+  recolorRenderStroke,
+  selectItemsInLasso,
+  transformImage,
+  transformRenderStroke,
+} from './lasso.ts';
+import {
+  computeBackingStoreSize,
   renderActiveLayer,
   renderBaseLayer,
-  resizeCanvasToDisplaySize,
+  resizeCanvasToPhysicalSize,
+  type ActiveOverlayState,
+  type CanvasMetrics,
 } from './renderer.ts';
 import {
   buildStrokePath2D,
@@ -31,9 +55,16 @@ import {
   normalizePointerType,
   toSerializableStrokes,
 } from './stroke.ts';
+import {
+  isBindingUsed,
+  matchesShortcut,
+  type ShortcutMap,
+} from '../settings/shortcuts.ts';
 import type {
   ActiveStrokePreview,
+  BoundingBox,
   Camera,
+  CanvasImageData,
   DebugTelemetry,
   HistoryStatus,
   InkTool,
@@ -41,16 +72,37 @@ import type {
   NoteBackground,
   Point2D,
   PointerEventSource,
+  RenderImage,
   RenderStroke,
+  ResizeHandle,
+  SelectionSummary,
+  SelectionTransformPreview,
   StrokeData,
   StrokePoint,
   StrokeStyle,
   ToolMode,
 } from './types.ts';
 
+export interface CanvasDocumentSnapshot {
+  readonly strokes: StrokeData[];
+  readonly images: CanvasImageData[];
+}
+
 export interface CanvasViewportHandle {
-  loadStrokes: (strokes: readonly StrokeData[]) => void;
-  getStrokes: () => StrokeData[];
+  loadDocument: (
+    strokes: readonly StrokeData[],
+    images: readonly RenderImage[],
+  ) => void;
+  getCameraAndViewport: () => {
+    camera: Camera;
+    width: number;
+    height: number;
+  };
+  addImage: (image: RenderImage) => void;
+  recolorSelection: (color: string) => void;
+  duplicateSelection: () => void;
+  deleteSelection: () => void;
+  clearSelection: () => void;
   undo: () => void;
   redo: () => void;
   clear: () => void;
@@ -62,24 +114,33 @@ interface CanvasViewportProps {
   inkColor: string;
   inkSize: number;
   background: NoteBackground;
+  shortcuts: ShortcutMap;
+  shortcutsDisabled: boolean;
   onSelectTool: (tool: ToolMode) => void;
+  onToggleToolShortcut: (tool: ToolMode) => void;
   onTelemetryChange: (telemetry: DebugTelemetry) => void;
   onHistoryChange: (status: HistoryStatus) => void;
-  onStrokesChange: (strokes: StrokeData[]) => void;
+  onSelectionChange: (selection: SelectionSummary) => void;
+  onDocumentChange: (snapshot: CanvasDocumentSnapshot) => void;
 }
 
-type InteractionMode = 'idle' | 'drawing' | 'erasing' | 'panning';
+type InteractionMode =
+  | 'idle'
+  | 'drawing'
+  | 'erasing'
+  | 'panning'
+  | 'lasso-drawing'
+  | 'selection-moving'
+  | 'selection-resizing';
 
-const ERASER_SCREEN_RADIUS_PX = 10;
+let fallbackItemCounter = 0;
 
-let fallbackStrokeCounter = 0;
-
-function createStrokeId(): string {
+function createItemId(prefix: string): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return crypto.randomUUID();
   }
-  fallbackStrokeCounter += 1;
-  return `stroke-${Date.now()}-${fallbackStrokeCounter}`;
+  fallbackItemCounter += 1;
+  return `${prefix}-${Date.now()}-${fallbackItemCounter}`;
 }
 
 function normalizeWheelDelta(delta: number, deltaMode: number): number {
@@ -113,6 +174,22 @@ function isEditableElement(target: EventTarget | null): boolean {
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
 }
 
+function cursorForSelectionHover(
+  hit: ReturnType<typeof hitTestSelection>,
+): string | null {
+  if (!hit) return null;
+  if (hit.kind === 'body') return 'move';
+  return hit.handle === 'nw' || hit.handle === 'se'
+    ? 'nwse-resize'
+    : 'nesw-resize';
+}
+
+const EMPTY_SELECTION_SUMMARY: SelectionSummary = {
+  strokeCount: 0,
+  imageCount: 0,
+  screenBounds: null,
+};
+
 const CanvasViewportInner = forwardRef<
   CanvasViewportHandle,
   CanvasViewportProps
@@ -122,16 +199,21 @@ const CanvasViewportInner = forwardRef<
     inkColor,
     inkSize,
     background,
+    shortcuts,
+    shortcutsDisabled,
     onSelectTool,
+    onToggleToolShortcut,
     onTelemetryChange,
     onHistoryChange,
-    onStrokesChange,
+    onSelectionChange,
+    onDocumentChange,
   },
   ref,
 ) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const baseCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const activeCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const cursorOverlayRef = useRef<HTMLDivElement | null>(null);
 
   const baseCtxRef = useRef<CanvasRenderingContext2D | null>(null);
   const activeCtxRef = useRef<CanvasRenderingContext2D | null>(null);
@@ -145,26 +227,37 @@ const CanvasViewportInner = forwardRef<
   inkSizeRef.current = inkSize;
   const backgroundRef = useRef<NoteBackground>(background);
   backgroundRef.current = background;
+  const shortcutsRef = useRef<ShortcutMap>(shortcuts);
+  shortcutsRef.current = shortcuts;
+  const shortcutsDisabledRef = useRef<boolean>(shortcutsDisabled);
+  shortcutsDisabledRef.current = shortcutsDisabled;
 
   const onSelectToolRef = useRef(onSelectTool);
   onSelectToolRef.current = onSelectTool;
+  const onToggleToolShortcutRef = useRef(onToggleToolShortcut);
+  onToggleToolShortcutRef.current = onToggleToolShortcut;
   const onTelemetryChangeRef = useRef(onTelemetryChange);
   onTelemetryChangeRef.current = onTelemetryChange;
   const onHistoryChangeRef = useRef(onHistoryChange);
   onHistoryChangeRef.current = onHistoryChange;
-  const onStrokesChangeRef = useRef(onStrokesChange);
-  onStrokesChangeRef.current = onStrokesChange;
+  const onSelectionChangeRef = useRef(onSelectionChange);
+  onSelectionChangeRef.current = onSelectionChange;
+  const onDocumentChangeRef = useRef(onDocumentChange);
+  onDocumentChangeRef.current = onDocumentChange;
 
-  // Imperative canvas state (never triggers React re-renders during active drawing/zooming)
+  // Imperative canvas state (zero React re-renders in hot drawing/zooming loops)
   const cameraRef = useRef<Camera>(DEFAULT_CAMERA);
   const strokesRef = useRef<RenderStroke[]>([]);
-  const historyRef = useRef<StrokeHistory<RenderStroke>>(new StrokeHistory());
-  const viewportSizeRef = useRef<{ width: number; height: number; dpr: number }>({
-    width: 1,
-    height: 1,
-    dpr: 1,
+  const imagesRef = useRef<RenderImage[]>([]);
+  const historyRef = useRef<CanvasHistory<RenderStroke, RenderImage>>(
+    new CanvasHistory(),
+  );
+  const metricsRef = useRef<CanvasMetrics>({
+    cssWidth: 1,
+    cssHeight: 1,
+    scaleX: 1,
+    scaleY: 1,
   });
-  // Cached bounding rect updated via ResizeObserver to prevent layout reflow during wheel/pointer loops
   const containerRectRef = useRef<{ left: number; top: number }>({
     left: 0,
     top: 0,
@@ -179,23 +272,34 @@ const CanvasViewportInner = forwardRef<
     createStrokeStyle('pen', inkColor, inkSize),
   );
   const activePointsRef = useRef<StrokePoint[]>([]);
-  const activeLayerHasInkRef = useRef<boolean>(false);
+  const inputFilterRef = useRef<StrokeInputFilter>(new StrokeInputFilter());
+  const activeLayerHasContentRef = useRef<boolean>(false);
   const strokeUsesRawUpdateRef = useRef<boolean>(false);
   const lastPanScreenRef = useRef<Point2D>({ x: 0, y: 0 });
   const isSpacePressedRef = useRef<boolean>(false);
 
-  // Eraser swipe batching refs (groups all strokes erased in one drag into a single Undo step)
+  // Eraser swipe batching refs
   const lastEraserWorldRef = useRef<Point2D | null>(null);
   const preEraseIndicesRef = useRef<Map<string, number>>(new Map());
   const erasedThisSwipeRef = useRef<RemovedEntry<RenderStroke>[]>([]);
+
+  // Lasso & Selection refs
+  const lassoPointsRef = useRef<Point2D[]>([]);
+  const selectedStrokeIdsRef = useRef<Set<string>>(new Set());
+  const selectedImageIdsRef = useRef<Set<string>>(new Set());
+  const selectionStartBoundsRef = useRef<BoundingBox | null>(null);
+  const selectionDragOriginWorldRef = useRef<Point2D>({ x: 0, y: 0 });
+  const activeResizeHandleRef = useRef<ResizeHandle | null>(null);
+  const selectionTransformRef = useRef<SelectionTransformPreview | null>(null);
 
   // Dirty flags & rAF scheduling
   const baseDirtyRef = useRef<boolean>(true);
   const activeDirtyRef = useRef<boolean>(false);
   const telemetryDirtyRef = useRef<boolean>(false);
+  const selectionUiDirtyRef = useRef<boolean>(false);
   const rafIdRef = useRef<number | null>(null);
+  const zoomSettleTimerRef = useRef<number | null>(null);
 
-  // Latest telemetry values pushed to React at most once per animation frame
   const telemetryRef = useRef<DebugTelemetry>({
     pointerType: 'idle',
     pressure: 0,
@@ -205,18 +309,21 @@ const CanvasViewportInner = forwardRef<
     isSpacePanning: false,
   });
 
-  // Only toggles on Space down/up or pan drag start/end
+  // Minimal React cursor-mode state (never updates on pointermove coordinates)
   const [isSpacePanning, setIsSpacePanning] = useState(false);
   const [isPanning, setIsPanning] = useState(false);
-
-  const cursorCss = useMemo(
-    () => getViewportCursor(tool, isSpacePanning, isPanning),
-    [tool, isSpacePanning, isPanning],
+  const [isPointerPressed, setIsPointerPressed] = useState(false);
+  const [selectionHoverCursor, setSelectionHoverCursor] = useState<string | null>(
+    null,
   );
 
   const scheduleFrameRef = useRef<() => void>(() => {});
   const performUndoRef = useRef<() => void>(() => {});
   const performRedoRef = useRef<() => void>(() => {});
+  const duplicateSelectionRef = useRef<() => void>(() => {});
+  const deleteSelectionRef = useRef<() => void>(() => {});
+  const recolorSelectionRef = useRef<(color: string) => void>(() => {});
+  const clearSelectionRef = useRef<() => void>(() => {});
 
   const updateTelemetryRefValues = (patch: Partial<DebugTelemetry>) => {
     const prev = telemetryRef.current;
@@ -251,30 +358,87 @@ const CanvasViewportInner = forwardRef<
     scheduleFrameRef.current();
   }, [background.pattern, background.theme]);
 
+  // Clear selection hover cursor when switching away from lasso
+  useEffect(() => {
+    if (tool !== 'lasso') {
+      setSelectionHoverCursor(null);
+      if (
+        selectedStrokeIdsRef.current.size > 0 ||
+        selectedImageIdsRef.current.size > 0
+      ) {
+        clearSelectionRef.current();
+      }
+    }
+  }, [tool]);
+
   useImperativeHandle(
     ref,
     () => ({
-      loadStrokes(strokes: readonly StrokeData[]) {
+      loadDocument(
+        strokes: readonly StrokeData[],
+        images: readonly RenderImage[],
+      ) {
         strokesRef.current = strokes.map(hydrateRenderStroke);
+        imagesRef.current = images.slice();
         activePointsRef.current = [];
+        lassoPointsRef.current = [];
+        selectedStrokeIdsRef.current = new Set();
+        selectedImageIdsRef.current = new Set();
+        selectionTransformRef.current = null;
         interactionModeRef.current = 'idle';
         activePointerIdRef.current = null;
         historyRef.current.reset();
         cameraRef.current = DEFAULT_CAMERA;
 
         baseDirtyRef.current = true;
-        if (activeLayerHasInkRef.current) {
+        if (activeLayerHasContentRef.current) {
           activeDirtyRef.current = true;
         }
         onHistoryChangeRef.current(historyRef.current.getStatus());
+        onSelectionChangeRef.current(EMPTY_SELECTION_SUMMARY);
         updateTelemetryRefValues({
           strokeCount: strokesRef.current.length,
           zoomPercent: Math.round(DEFAULT_CAMERA.zoom * 100),
         });
         scheduleFrameRef.current();
       },
-      getStrokes() {
-        return toSerializableStrokes(strokesRef.current);
+      getCameraAndViewport() {
+        return {
+          camera: cameraRef.current,
+          width: metricsRef.current.cssWidth,
+          height: metricsRef.current.cssHeight,
+        };
+      },
+      addImage(image: RenderImage) {
+        imagesRef.current.push(image);
+        historyRef.current.push({ type: 'add-image', image });
+        onHistoryChangeRef.current(historyRef.current.getStatus());
+        onDocumentChangeRef.current({
+          strokes: toSerializableStrokes(strokesRef.current),
+          images: toSerializableImages(imagesRef.current),
+        });
+
+        // Auto-select newly pasted/inserted image so user can position/resize immediately
+        selectedStrokeIdsRef.current = new Set();
+        selectedImageIdsRef.current = new Set([image.id]);
+        onSelectToolRef.current('lasso');
+
+        baseDirtyRef.current = true;
+        activeDirtyRef.current = true;
+        selectionUiDirtyRef.current = true;
+        scheduleFrameRef.current();
+      },
+      recolorSelection(color: string) {
+        recolorSelectionRef.current(color);
+      },
+      duplicateSelection() {
+        duplicateSelectionRef.current();
+      },
+      deleteSelection() {
+        deleteSelectionRef.current();
+      },
+      clearSelection() {
+        clearSelectionRef.current();
       },
       undo() {
         performUndoRef.current();
@@ -283,21 +447,32 @@ const CanvasViewportInner = forwardRef<
         performRedoRef.current();
       },
       clear() {
-        if (strokesRef.current.length === 0) {
+        if (strokesRef.current.length === 0 && imagesRef.current.length === 0) {
           return;
         }
-        const previous = strokesRef.current.slice();
+        const previousStrokes = strokesRef.current.slice();
+        const previousImages = imagesRef.current.slice();
         strokesRef.current = [];
+        imagesRef.current = [];
         activePointsRef.current = [];
+        lassoPointsRef.current = [];
+        selectedStrokeIdsRef.current = new Set();
+        selectedImageIdsRef.current = new Set();
+        selectionTransformRef.current = null;
         interactionModeRef.current = 'idle';
         activePointerIdRef.current = null;
 
-        historyRef.current.push({ type: 'clear', previous });
+        historyRef.current.push({
+          type: 'clear',
+          previousStrokes,
+          previousImages,
+        });
         onHistoryChangeRef.current(historyRef.current.getStatus());
-        onStrokesChangeRef.current([]);
+        onSelectionChangeRef.current(EMPTY_SELECTION_SUMMARY);
+        onDocumentChangeRef.current({ strokes: [], images: [] });
 
         baseDirtyRef.current = true;
-        if (activeLayerHasInkRef.current) {
+        if (activeLayerHasContentRef.current) {
           activeDirtyRef.current = true;
         }
         updateTelemetryRefValues({ strokeCount: 0 });
@@ -306,8 +481,14 @@ const CanvasViewportInner = forwardRef<
       resetView() {
         cameraRef.current = DEFAULT_CAMERA;
         baseDirtyRef.current = true;
-        if (activePointsRef.current.length > 0) {
+        if (activeLayerHasContentRef.current) {
           activeDirtyRef.current = true;
+        }
+        if (
+          selectedStrokeIdsRef.current.size > 0 ||
+          selectedImageIdsRef.current.size > 0
+        ) {
+          selectionUiDirtyRef.current = true;
         }
         updateTelemetryRefValues({
           zoomPercent: Math.round(DEFAULT_CAMERA.zoom * 100),
@@ -326,7 +507,6 @@ const CanvasViewportInner = forwardRef<
       return;
     }
 
-    // Base layer is opaque; active overlay stays synchronized to prevent DWM flicker on Windows
     const baseCtx = baseCanvas.getContext('2d', { alpha: false });
     const activeCtx = activeCanvas.getContext('2d', { alpha: true });
     if (!baseCtx || !activeCtx) {
@@ -336,52 +516,164 @@ const CanvasViewportInner = forwardRef<
     baseCtxRef.current = baseCtx;
     activeCtxRef.current = activeCtx;
 
+    // Imperative vector cursor overlay helpers (zero React re-renders on pointer move)
+    const positionCursorOverlay = (clientX: number, clientY: number) => {
+      const el = cursorOverlayRef.current;
+      if (!el) return;
+      el.style.transform = `translate3d(${clientX}px, ${clientY}px, 0)`;
+      el.style.opacity = '1';
+    };
+
+    const hideCursorOverlay = () => {
+      const el = cursorOverlayRef.current;
+      if (!el) return;
+      el.style.opacity = '0';
+    };
+
+    const computeSelectionSummary = (): SelectionSummary => {
+      const strokeCount = selectedStrokeIdsRef.current.size;
+      const imageCount = selectedImageIdsRef.current.size;
+      if (strokeCount === 0 && imageCount === 0) {
+        return EMPTY_SELECTION_SUMMARY;
+      }
+
+      // Hide floating action bar while actively dragging/scaling
+      if (
+        interactionModeRef.current === 'selection-moving' ||
+        interactionModeRef.current === 'selection-resizing'
+      ) {
+        return { strokeCount, imageCount, screenBounds: null };
+      }
+
+      const worldBounds = getSelectionBounds(
+        strokesRef.current,
+        imagesRef.current,
+        selectedStrokeIdsRef.current,
+        selectedImageIdsRef.current,
+      );
+      if (!worldBounds) {
+        return EMPTY_SELECTION_SUMMARY;
+      }
+
+      const tl = worldToScreen(
+        { x: worldBounds.minX, y: worldBounds.minY },
+        cameraRef.current,
+      );
+      const br = worldToScreen(
+        { x: worldBounds.maxX, y: worldBounds.maxY },
+        cameraRef.current,
+      );
+
+      return {
+        strokeCount,
+        imageCount,
+        screenBounds: {
+          minX: tl.x + containerRectRef.current.left,
+          minY: tl.y + containerRectRef.current.top,
+          maxX: br.x + containerRectRef.current.left,
+          maxY: br.y + containerRectRef.current.top,
+        },
+      };
+    };
+
     const flushFrame = () => {
       rafIdRef.current = null;
 
-      const { width, height, dpr } = viewportSizeRef.current;
+      const metrics = metricsRef.current;
       const camera = cameraRef.current;
+      const isTransformingSelection =
+        interactionModeRef.current === 'selection-moving' ||
+        interactionModeRef.current === 'selection-resizing';
 
       if (baseDirtyRef.current && baseCtxRef.current) {
         baseDirtyRef.current = false;
         renderBaseLayer(
           baseCtxRef.current,
-          width,
-          height,
-          dpr,
+          metrics,
           camera,
           strokesRef.current,
+          imagesRef.current,
           backgroundRef.current,
+          isTransformingSelection ? selectedStrokeIdsRef.current : undefined,
+          isTransformingSelection ? selectedImageIdsRef.current : undefined,
         );
       }
 
       if (activeDirtyRef.current && activeCtxRef.current) {
         activeDirtyRef.current = false;
-        const points = activePointsRef.current;
-        let preview: ActiveStrokePreview | null = null;
-        if (points.length > 0) {
-          preview = {
+
+        let activeStroke: ActiveStrokePreview | null = null;
+        if (activePointsRef.current.length > 0) {
+          activeStroke = {
             tool: activeInkToolRef.current,
             style: activeStrokeStyleRef.current,
             path2d: buildStrokePath2D(
-              points,
+              activePointsRef.current,
               activePointerTypeRef.current,
               activeStrokeStyleRef.current,
               false,
             ),
           };
-          activeLayerHasInkRef.current = true;
-        } else {
-          activeLayerHasInkRef.current = false;
         }
+
+        const lassoPolygon =
+          lassoPointsRef.current.length > 1 ? lassoPointsRef.current : null;
+
+        const hasSelection =
+          selectedStrokeIdsRef.current.size > 0 ||
+          selectedImageIdsRef.current.size > 0;
+
+        const selectionBounds = hasSelection
+          ? isTransformingSelection
+            ? selectionStartBoundsRef.current
+            : getSelectionBounds(
+                strokesRef.current,
+                imagesRef.current,
+                selectedStrokeIdsRef.current,
+                selectedImageIdsRef.current,
+              )
+          : null;
+
+        const movingStrokes =
+          isTransformingSelection && selectedStrokeIdsRef.current.size > 0
+            ? strokesRef.current.filter((s) =>
+                selectedStrokeIdsRef.current.has(s.id),
+              )
+            : null;
+        const movingImages =
+          isTransformingSelection && selectedImageIdsRef.current.size > 0
+            ? imagesRef.current.filter((img) =>
+                selectedImageIdsRef.current.has(img.id),
+              )
+            : null;
+
+        const overlay: ActiveOverlayState = {
+          activeStroke,
+          lassoPolygon,
+          selectionBounds,
+          movingStrokes,
+          movingImages,
+          transformPreview: isTransformingSelection
+            ? selectionTransformRef.current
+            : null,
+        };
+
+        activeLayerHasContentRef.current = Boolean(
+          activeStroke || lassoPolygon || selectionBounds,
+        );
+
         renderActiveLayer(
           activeCtxRef.current,
-          width,
-          height,
-          dpr,
+          metrics,
           camera,
-          preview,
+          overlay,
+          backgroundRef.current.theme,
         );
+      }
+
+      if (selectionUiDirtyRef.current) {
+        selectionUiDirtyRef.current = false;
+        onSelectionChangeRef.current(computeSelectionSummary());
       }
 
       if (telemetryDirtyRef.current) {
@@ -398,11 +690,174 @@ const CanvasViewportInner = forwardRef<
     };
     scheduleFrameRef.current = scheduleFrame;
 
-    const commitHistoryMutation = () => {
-      baseDirtyRef.current = true;
+    const emitDocumentChanged = () => {
       onHistoryChangeRef.current(historyRef.current.getStatus());
-      onStrokesChangeRef.current(toSerializableStrokes(strokesRef.current));
+      onDocumentChangeRef.current({
+        strokes: toSerializableStrokes(strokesRef.current),
+        images: toSerializableImages(imagesRef.current),
+      });
       updateTelemetryRefValues({ strokeCount: strokesRef.current.length });
+    };
+
+    const pruneMissingSelectedIds = () => {
+      const strokeIdSet = new Set(strokesRef.current.map((s) => s.id));
+      for (const id of Array.from(selectedStrokeIdsRef.current)) {
+        if (!strokeIdSet.has(id)) {
+          selectedStrokeIdsRef.current.delete(id);
+        }
+      }
+      const imageIdSet = new Set(imagesRef.current.map((img) => img.id));
+      for (const id of Array.from(selectedImageIdsRef.current)) {
+        if (!imageIdSet.has(id)) {
+          selectedImageIdsRef.current.delete(id);
+        }
+      }
+    };
+
+    clearSelectionRef.current = () => {
+      if (
+        selectedStrokeIdsRef.current.size === 0 &&
+        selectedImageIdsRef.current.size === 0
+      ) {
+        return;
+      }
+      selectedStrokeIdsRef.current = new Set();
+      selectedImageIdsRef.current = new Set();
+      selectionTransformRef.current = null;
+      setSelectionHoverCursor(null);
+      activeDirtyRef.current = true;
+      selectionUiDirtyRef.current = true;
+      scheduleFrame();
+    };
+
+    recolorSelectionRef.current = (nextColor: string) => {
+      if (selectedStrokeIdsRef.current.size === 0) {
+        return;
+      }
+      const replacements: ReplacedEntry<RenderStroke>[] = [];
+      for (let i = 0; i < strokesRef.current.length; i += 1) {
+        const stroke = strokesRef.current[i];
+        if (!stroke || !selectedStrokeIdsRef.current.has(stroke.id)) continue;
+        if (stroke.style.color.toLowerCase() === nextColor.toLowerCase()) continue;
+        const updated = recolorRenderStroke(stroke, nextColor);
+        strokesRef.current[i] = updated;
+        replacements.push({ before: stroke, after: updated });
+      }
+      if (replacements.length === 0) {
+        return;
+      }
+      historyRef.current.push({
+        type: 'recolor-selection',
+        strokes: replacements,
+      });
+      baseDirtyRef.current = true;
+      emitDocumentChanged();
+      scheduleFrame();
+    };
+
+    duplicateSelectionRef.current = () => {
+      const hasStrokes = selectedStrokeIdsRef.current.size > 0;
+      const hasImages = selectedImageIdsRef.current.size > 0;
+      if (!hasStrokes && !hasImages) {
+        return;
+      }
+
+      const addedStrokes: RenderStroke[] = [];
+      for (let i = 0; i < strokesRef.current.length; i += 1) {
+        const stroke = strokesRef.current[i];
+        if (!stroke || !selectedStrokeIdsRef.current.has(stroke.id)) continue;
+        addedStrokes.push(
+          duplicateRenderStroke(stroke, createItemId('stroke')),
+        );
+      }
+
+      const addedImages: RenderImage[] = [];
+      for (let i = 0; i < imagesRef.current.length; i += 1) {
+        const img = imagesRef.current[i];
+        if (!img || !selectedImageIdsRef.current.has(img.id)) continue;
+        addedImages.push(duplicateRenderImage(img, createItemId('img')));
+      }
+
+      strokesRef.current.push(...addedStrokes);
+      imagesRef.current.push(...addedImages);
+
+      historyRef.current.push({
+        type: 'duplicate-selection',
+        addedStrokes,
+        addedImages,
+      });
+
+      // Switch selection to the newly created duplicates for intuitive chaining
+      selectedStrokeIdsRef.current = new Set(addedStrokes.map((s) => s.id));
+      selectedImageIdsRef.current = new Set(addedImages.map((img) => img.id));
+
+      baseDirtyRef.current = true;
+      activeDirtyRef.current = true;
+      selectionUiDirtyRef.current = true;
+      emitDocumentChanged();
+      scheduleFrame();
+    };
+
+    deleteSelectionRef.current = () => {
+      const hasStrokes = selectedStrokeIdsRef.current.size > 0;
+      const hasImages = selectedImageIdsRef.current.size > 0;
+      if (!hasStrokes && !hasImages) {
+        return;
+      }
+
+      const removedStrokes: RemovedEntry<RenderStroke>[] = [];
+      for (let i = 0; i < strokesRef.current.length; i += 1) {
+        const stroke = strokesRef.current[i];
+        if (stroke && selectedStrokeIdsRef.current.has(stroke.id)) {
+          removedStrokes.push({ index: i, item: stroke });
+        }
+      }
+      for (let i = strokesRef.current.length - 1; i >= 0; i -= 1) {
+        const stroke = strokesRef.current[i];
+        if (stroke && selectedStrokeIdsRef.current.has(stroke.id)) {
+          strokesRef.current.splice(i, 1);
+        }
+      }
+
+      const removedImages: RemovedEntry<RenderImage>[] = [];
+      for (let i = 0; i < imagesRef.current.length; i += 1) {
+        const img = imagesRef.current[i];
+        if (img && selectedImageIdsRef.current.has(img.id)) {
+          removedImages.push({ index: i, item: img });
+        }
+      }
+      for (let i = imagesRef.current.length - 1; i >= 0; i -= 1) {
+        const img = imagesRef.current[i];
+        if (img && selectedImageIdsRef.current.has(img.id)) {
+          imagesRef.current.splice(i, 1);
+        }
+      }
+
+      selectedStrokeIdsRef.current = new Set();
+      selectedImageIdsRef.current = new Set();
+      setSelectionHoverCursor(null);
+
+      historyRef.current.push({
+        type: 'delete-selection',
+        removedStrokes,
+        removedImages,
+      });
+
+      baseDirtyRef.current = true;
+      activeDirtyRef.current = true;
+      selectionUiDirtyRef.current = true;
+      emitDocumentChanged();
+      scheduleFrame();
+    };
+
+    const commitHistoryMutation = () => {
+      pruneMissingSelectedIds();
+      baseDirtyRef.current = true;
+      if (activeLayerHasContentRef.current) {
+        activeDirtyRef.current = true;
+      }
+      selectionUiDirtyRef.current = true;
+      emitDocumentChanged();
       scheduleFrame();
     };
 
@@ -410,7 +865,12 @@ const CanvasViewportInner = forwardRef<
       if (interactionModeRef.current !== 'idle') {
         return;
       }
-      if (historyRef.current.undo(strokesRef.current)) {
+      if (
+        historyRef.current.undo({
+          strokes: strokesRef.current,
+          images: imagesRef.current,
+        })
+      ) {
         commitHistoryMutation();
       }
     };
@@ -419,37 +879,77 @@ const CanvasViewportInner = forwardRef<
       if (interactionModeRef.current !== 'idle') {
         return;
       }
-      if (historyRef.current.redo(strokesRef.current)) {
+      if (
+        historyRef.current.redo({
+          strokes: strokesRef.current,
+          images: imagesRef.current,
+        })
+      ) {
         commitHistoryMutation();
       }
     };
 
-    const syncCanvasSizes = () => {
+    const syncCanvasSizes = (entry?: ResizeObserverEntry) => {
       const rect = container.getBoundingClientRect();
-      const width = Math.max(1, rect.width);
-      const height = Math.max(1, rect.height);
+      const cssWidth = Math.max(1, rect.width);
+      const cssHeight = Math.max(1, rect.height);
       const dpr = window.devicePixelRatio || 1;
+      const devBox = entry?.devicePixelContentBoxSize?.[0];
+
+      const backing = computeBackingStoreSize(
+        cssWidth,
+        cssHeight,
+        dpr,
+        devBox?.inlineSize,
+        devBox?.blockSize,
+      );
+
+      resizeCanvasToPhysicalSize(baseCanvas, backing.width, backing.height);
+      resizeCanvasToPhysicalSize(activeCanvas, backing.width, backing.height);
 
       containerRectRef.current = { left: rect.left, top: rect.top };
-      viewportSizeRef.current = { width, height, dpr };
-      resizeCanvasToDisplaySize(baseCanvas, width, height, dpr);
-      resizeCanvasToDisplaySize(activeCanvas, width, height, dpr);
+      metricsRef.current = {
+        cssWidth,
+        cssHeight,
+        scaleX: backing.scaleX,
+        scaleY: backing.scaleY,
+      };
 
       baseDirtyRef.current = true;
-      if (activeLayerHasInkRef.current || activePointsRef.current.length > 0) {
+      if (activeLayerHasContentRef.current || activePointsRef.current.length > 0) {
         activeDirtyRef.current = true;
+      }
+      if (
+        selectedStrokeIdsRef.current.size > 0 ||
+        selectedImageIdsRef.current.size > 0
+      ) {
+        selectionUiDirtyRef.current = true;
       }
       scheduleFrame();
     };
 
+    const scheduleZoomSettleRedraw = () => {
+      if (zoomSettleTimerRef.current !== null) {
+        window.clearTimeout(zoomSettleTimerRef.current);
+      }
+      // Guarantee full-resolution backing sync and vector repaint once rapid zooming settles
+      zoomSettleTimerRef.current = window.setTimeout(() => {
+        zoomSettleTimerRef.current = null;
+        syncCanvasSizes();
+      }, 120);
+    };
+
     syncCanvasSizes();
 
-    const resizeObserver = new ResizeObserver(() => {
-      syncCanvasSizes();
+    const resizeObserver = new ResizeObserver((entries) => {
+      syncCanvasSizes(entries[0]);
     });
-    resizeObserver.observe(container);
+    try {
+      resizeObserver.observe(container, { box: 'device-pixel-content-box' });
+    } catch {
+      resizeObserver.observe(container);
+    }
 
-    // Watch for display DPI changes (e.g. moving window across monitors)
     let dprMediaQuery: MediaQueryList | null = null;
     const watchDpr = () => {
       dprMediaQuery?.removeEventListener('change', handleDprChange);
@@ -508,13 +1008,14 @@ const CanvasViewportInner = forwardRef<
       const { left, top } = containerRectRef.current;
       const camera = cameraRef.current;
       const points = activePointsRef.current;
+      const filter = inputFilterRef.current;
       let latestPressure = telemetryRef.current.pressure;
+      let acceptedAny = false;
 
       for (let i = 0; i < samples.length; i += 1) {
         const sample = samples[i];
-        if (!sample) {
-          continue;
-        }
+        if (!sample) continue;
+
         const world = screenToWorld(
           {
             x: sample.clientX - left,
@@ -525,26 +1026,27 @@ const CanvasViewportInner = forwardRef<
         const pressure = clampPressure(sample.pressure);
         latestPressure = pressure;
 
-        const prev = points[points.length - 1];
-        if (
-          prev &&
-          Math.abs(prev.x - world.x) < 1e-4 &&
-          Math.abs(prev.y - world.y) < 1e-4 &&
-          Math.abs(prev.pressure - pressure) < 1e-4
-        ) {
-          continue;
+        const filtered = filter.push(
+          { x: world.x, y: world.y, pressure },
+          camera.zoom,
+        );
+        if (filtered) {
+          points.push(filtered);
+          acceptedAny = true;
         }
-
-        points.push({ x: world.x, y: world.y, pressure });
       }
 
-      activeDirtyRef.current = true;
+      if (acceptedAny) {
+        activeDirtyRef.current = true;
+      }
       updateTelemetryRefValues({
         pointerType: activePointerTypeRef.current,
         pressure: latestPressure,
         eventSource: source,
       });
-      scheduleFrame();
+      if (acceptedAny) {
+        scheduleFrame();
+      }
     };
 
     const processEraserSamples = (
@@ -579,6 +1081,72 @@ const CanvasViewportInner = forwardRef<
       });
     };
 
+    const commitSelectionTransform = () => {
+      const transform = selectionTransformRef.current;
+      selectionTransformRef.current = null;
+      selectionStartBoundsRef.current = null;
+      activeResizeHandleRef.current = null;
+
+      if (
+        !transform ||
+        (Math.abs(transform.translateX) < 1e-4 &&
+          Math.abs(transform.translateY) < 1e-4 &&
+          Math.abs(transform.scale - 1) < 1e-4)
+      ) {
+        baseDirtyRef.current = true;
+        activeDirtyRef.current = true;
+        selectionUiDirtyRef.current = true;
+        scheduleFrame();
+        return;
+      }
+
+      const strokeReplacements: ReplacedEntry<RenderStroke>[] = [];
+      for (let i = 0; i < strokesRef.current.length; i += 1) {
+        const stroke = strokesRef.current[i];
+        if (!stroke || !selectedStrokeIdsRef.current.has(stroke.id)) continue;
+        const next = transformRenderStroke(
+          stroke,
+          transform.translateX,
+          transform.translateY,
+          transform.scale,
+          transform.anchorX,
+          transform.anchorY,
+        );
+        strokesRef.current[i] = next;
+        strokeReplacements.push({ before: stroke, after: next });
+      }
+
+      const imageReplacements: ReplacedEntry<RenderImage>[] = [];
+      for (let i = 0; i < imagesRef.current.length; i += 1) {
+        const img = imagesRef.current[i];
+        if (!img || !selectedImageIdsRef.current.has(img.id)) continue;
+        const next = transformImage(
+          img,
+          transform.translateX,
+          transform.translateY,
+          transform.scale,
+          transform.anchorX,
+          transform.anchorY,
+        );
+        imagesRef.current[i] = next;
+        imageReplacements.push({ before: img, after: next });
+      }
+
+      if (strokeReplacements.length > 0 || imageReplacements.length > 0) {
+        historyRef.current.push({
+          type: 'transform-selection',
+          strokes: strokeReplacements,
+          images: imageReplacements,
+        });
+        emitDocumentChanged();
+      }
+
+      baseDirtyRef.current = true;
+      activeDirtyRef.current = true;
+      selectionUiDirtyRef.current = true;
+      scheduleFrame();
+    };
+
     const finishInteraction = (event: PointerEvent, isCancel: boolean) => {
       if (event.pointerId !== activePointerIdRef.current) {
         return;
@@ -596,9 +1164,45 @@ const CanvasViewportInner = forwardRef<
       interactionModeRef.current = 'idle';
       activePointerIdRef.current = null;
       strokeUsesRawUpdateRef.current = false;
+      setIsPointerPressed(false);
+
+      // Keep cursor overlay positioned cleanly at lift-off point
+      positionCursorOverlay(event.clientX, event.clientY);
 
       if (mode === 'panning') {
         setIsPanning(false);
+        return;
+      }
+
+      if (mode === 'selection-moving' || mode === 'selection-resizing') {
+        commitSelectionTransform();
+        return;
+      }
+
+      if (mode === 'lasso-drawing') {
+        const polygon = lassoPointsRef.current;
+        lassoPointsRef.current = [];
+
+        if (!isCancel && polygon.length >= 3) {
+          const { strokeIds, imageIds } = selectItemsInLasso(
+            polygon,
+            strokesRef.current,
+            imagesRef.current,
+          );
+          selectedStrokeIdsRef.current = new Set(strokeIds);
+          selectedImageIdsRef.current = new Set(imageIds);
+        } else if (!isCancel && polygon.length > 0 && polygon[0]) {
+          // Short tap in Lasso mode: select tapped image if any
+          const hitImage = hitTestImageAtPoint(polygon[0], imagesRef.current);
+          selectedStrokeIdsRef.current = new Set();
+          selectedImageIdsRef.current = hitImage
+            ? new Set([hitImage.id])
+            : new Set();
+        }
+
+        activeDirtyRef.current = true;
+        selectionUiDirtyRef.current = true;
+        scheduleFrame();
         return;
       }
 
@@ -611,9 +1215,11 @@ const CanvasViewportInner = forwardRef<
             .slice()
             .sort((a, b) => a.index - b.index);
           erasedThisSwipeRef.current = [];
-          historyRef.current.push({ type: 'erase', removed: sortedRemoved });
-          onHistoryChangeRef.current(historyRef.current.getStatus());
-          onStrokesChangeRef.current(toSerializableStrokes(strokesRef.current));
+          historyRef.current.push({
+            type: 'erase-strokes',
+            removed: sortedRemoved,
+          });
+          emitDocumentChanged();
         }
 
         updateTelemetryRefValues({
@@ -630,18 +1236,16 @@ const CanvasViewportInner = forwardRef<
         if (!isCancel && points.length > 0) {
           const local = getLocalPoint(event);
           const world = screenToWorld(local, cameraRef.current);
-          const prev = points[points.length - 1];
-          const moved =
-            prev &&
-            (Math.abs(prev.x - world.x) > 1e-4 ||
-              Math.abs(prev.y - world.y) > 1e-4);
-
-          if (moved) {
-            points.push({
+          const finalPt = inputFilterRef.current.finish(
+            {
               x: world.x,
               y: world.y,
               pressure: clampPressure(event.pressure),
-            });
+            },
+            cameraRef.current.zoom,
+          );
+          if (finalPt) {
+            points.push(finalPt);
           }
         }
 
@@ -651,20 +1255,25 @@ const CanvasViewportInner = forwardRef<
           const inkTool = activeInkToolRef.current;
           const style = activeStrokeStyleRef.current;
           const committedStroke: RenderStroke = {
-            id: createStrokeId(),
+            id: createItemId('stroke'),
             tool: inkTool,
             pointerType,
             style,
             points: frozenPoints,
-            bounds: computeStrokeBounds(frozenPoints, Math.max(8, style.size * 1.6)),
+            bounds: computeStrokeBounds(
+              frozenPoints,
+              Math.max(8, style.size * 1.6),
+            ),
             createdAt: Date.now(),
             path2d: buildStrokePath2D(frozenPoints, pointerType, style, true),
           };
 
           strokesRef.current.push(committedStroke);
-          historyRef.current.push({ type: 'add', item: committedStroke });
-          onHistoryChangeRef.current(historyRef.current.getStatus());
-          onStrokesChangeRef.current(toSerializableStrokes(strokesRef.current));
+          historyRef.current.push({
+            type: 'add-stroke',
+            stroke: committedStroke,
+          });
+          emitDocumentChanged();
         }
 
         activePointsRef.current = [];
@@ -680,24 +1289,24 @@ const CanvasViewportInner = forwardRef<
     };
 
     const handlePointerDown = (event: PointerEvent) => {
+      // Immediately update overlay cursor position & keep visible when pen touches tablet
+      positionCursorOverlay(event.clientX, event.clientY);
+
       const pointerType = normalizePointerType(event.pointerType);
       const pressure = clampPressure(event.pressure);
       updateTelemetryRefValues({ pointerType, pressure });
 
-      // Prevent secondary pointers (e.g. palm touch while drawing with pen) from interrupting
       if (activePointerIdRef.current !== null) {
         return;
       }
 
       const isMiddleButton = event.button === 1;
       const isPrimaryButton = event.button === 0;
-
       if (!isMiddleButton && !isPrimaryButton) {
         return;
       }
 
       event.preventDefault();
-
       const local = getLocalPoint(event);
 
       try {
@@ -706,11 +1315,79 @@ const CanvasViewportInner = forwardRef<
         // Ignore capture failures on synthetic events
       }
 
-      if (isMiddleButton || toolRef.current === 'pan' || isSpacePressedRef.current) {
+      setIsPointerPressed(true);
+
+      if (
+        isMiddleButton ||
+        toolRef.current === 'pan' ||
+        isSpacePressedRef.current
+      ) {
         interactionModeRef.current = 'panning';
         activePointerIdRef.current = event.pointerId;
         lastPanScreenRef.current = local;
         setIsPanning(true);
+        return;
+      }
+
+      if (toolRef.current === 'lasso') {
+        activePointerIdRef.current = event.pointerId;
+        activePointerTypeRef.current = pointerType;
+        const world = screenToWorld(local, cameraRef.current);
+
+        // 1. Check existing selection handles / body first
+        const currentBounds = getSelectionBounds(
+          strokesRef.current,
+          imagesRef.current,
+          selectedStrokeIdsRef.current,
+          selectedImageIdsRef.current,
+        );
+        if (currentBounds) {
+          const hit = hitTestSelection(local, currentBounds, cameraRef.current);
+          if (hit?.kind === 'handle') {
+            interactionModeRef.current = 'selection-resizing';
+            selectionStartBoundsRef.current = currentBounds;
+            activeResizeHandleRef.current = hit.handle;
+            selectionTransformRef.current = {
+              translateX: 0,
+              translateY: 0,
+              scale: 1,
+              anchorX: currentBounds.minX,
+              anchorY: currentBounds.minY,
+            };
+            baseDirtyRef.current = true;
+            activeDirtyRef.current = true;
+            selectionUiDirtyRef.current = true;
+            scheduleFrame();
+            return;
+          }
+          if (hit?.kind === 'body') {
+            interactionModeRef.current = 'selection-moving';
+            selectionStartBoundsRef.current = currentBounds;
+            selectionDragOriginWorldRef.current = world;
+            selectionTransformRef.current = {
+              translateX: 0,
+              translateY: 0,
+              scale: 1,
+              anchorX: 0,
+              anchorY: 0,
+            };
+            baseDirtyRef.current = true;
+            activeDirtyRef.current = true;
+            selectionUiDirtyRef.current = true;
+            scheduleFrame();
+            return;
+          }
+        }
+
+        // 2. Otherwise start a new freehand lasso loop (clears previous selection)
+        selectedStrokeIdsRef.current = new Set();
+        selectedImageIdsRef.current = new Set();
+        setSelectionHoverCursor(null);
+        interactionModeRef.current = 'lasso-drawing';
+        lassoPointsRef.current = [world];
+        activeDirtyRef.current = true;
+        selectionUiDirtyRef.current = true;
+        scheduleFrame();
         return;
       }
 
@@ -720,7 +1397,6 @@ const CanvasViewportInner = forwardRef<
         activePointerTypeRef.current = pointerType;
         strokeUsesRawUpdateRef.current = false;
 
-        // Snapshot pre-swipe indices so Undo restores exact original stroke order
         const indexMap = new Map<string, number>();
         for (let i = 0; i < strokesRef.current.length; i += 1) {
           const stroke = strokesRef.current[i];
@@ -740,7 +1416,11 @@ const CanvasViewportInner = forwardRef<
       // Start a new Pen or Highlighter stroke
       const inkTool: InkTool =
         toolRef.current === 'highlighter' ? 'highlighter' : 'pen';
-      const style = createStrokeStyle(inkTool, inkColorRef.current, inkSizeRef.current);
+      const style = createStrokeStyle(
+        inkTool,
+        inkColorRef.current,
+        inkSizeRef.current,
+      );
 
       interactionModeRef.current = 'drawing';
       activePointerIdRef.current = event.pointerId;
@@ -750,7 +1430,12 @@ const CanvasViewportInner = forwardRef<
       strokeUsesRawUpdateRef.current = false;
 
       const world = screenToWorld(local, cameraRef.current);
-      activePointsRef.current = [{ x: world.x, y: world.y, pressure }];
+      const startPt = inputFilterRef.current.reset({
+        x: world.x,
+        y: world.y,
+        pressure,
+      });
+      activePointsRef.current = [startPt];
       activeDirtyRef.current = true;
       scheduleFrame();
     };
@@ -759,6 +1444,9 @@ const CanvasViewportInner = forwardRef<
       if (event.pointerId !== activePointerIdRef.current) {
         return;
       }
+
+      // Keep SVG overlay cursor locked to stylus at raw hardware polling rate
+      positionCursorOverlay(event.clientX, event.clientY);
 
       if (interactionModeRef.current === 'drawing') {
         strokeUsesRawUpdateRef.current = true;
@@ -773,10 +1461,11 @@ const CanvasViewportInner = forwardRef<
     };
 
     const handlePointerMove = (event: PointerEvent) => {
-      if (
-        interactionModeRef.current === 'panning' &&
-        event.pointerId === activePointerIdRef.current
-      ) {
+      positionCursorOverlay(event.clientX, event.clientY);
+
+      const mode = interactionModeRef.current;
+
+      if (mode === 'panning' && event.pointerId === activePointerIdRef.current) {
         const local = getLocalPoint(event);
         const dx = local.x - lastPanScreenRef.current.x;
         const dy = local.y - lastPanScreenRef.current.y;
@@ -784,17 +1473,82 @@ const CanvasViewportInner = forwardRef<
 
         cameraRef.current = panCamera(cameraRef.current, dx, dy);
         baseDirtyRef.current = true;
-        if (activePointsRef.current.length > 0) {
+        if (activeLayerHasContentRef.current) {
           activeDirtyRef.current = true;
+        }
+        if (
+          selectedStrokeIdsRef.current.size > 0 ||
+          selectedImageIdsRef.current.size > 0
+        ) {
+          selectionUiDirtyRef.current = true;
         }
         scheduleFrame();
         return;
       }
 
       if (
-        interactionModeRef.current === 'drawing' &&
+        mode === 'selection-moving' &&
         event.pointerId === activePointerIdRef.current
       ) {
+        const world = screenToWorld(getLocalPoint(event), cameraRef.current);
+        selectionTransformRef.current = {
+          translateX: world.x - selectionDragOriginWorldRef.current.x,
+          translateY: world.y - selectionDragOriginWorldRef.current.y,
+          scale: 1,
+          anchorX: 0,
+          anchorY: 0,
+        };
+        activeDirtyRef.current = true;
+        scheduleFrame();
+        return;
+      }
+
+      if (
+        mode === 'selection-resizing' &&
+        event.pointerId === activePointerIdRef.current &&
+        selectionStartBoundsRef.current &&
+        activeResizeHandleRef.current
+      ) {
+        const world = screenToWorld(getLocalPoint(event), cameraRef.current);
+        const { scale, anchor } = computeProportionalScale(
+          selectionStartBoundsRef.current,
+          activeResizeHandleRef.current,
+          world,
+        );
+        selectionTransformRef.current = {
+          translateX: 0,
+          translateY: 0,
+          scale,
+          anchorX: anchor.x,
+          anchorY: anchor.y,
+        };
+        activeDirtyRef.current = true;
+        scheduleFrame();
+        return;
+      }
+
+      if (
+        mode === 'lasso-drawing' &&
+        event.pointerId === activePointerIdRef.current
+      ) {
+        const world = screenToWorld(getLocalPoint(event), cameraRef.current);
+        const poly = lassoPointsRef.current;
+        const prev = poly[poly.length - 1];
+        const minDist = 3 / cameraRef.current.zoom;
+        if (
+          !prev ||
+          (world.x - prev.x) * (world.x - prev.x) +
+            (world.y - prev.y) * (world.y - prev.y) >=
+            minDist * minDist
+        ) {
+          poly.push(world);
+          activeDirtyRef.current = true;
+          scheduleFrame();
+        }
+        return;
+      }
+
+      if (mode === 'drawing' && event.pointerId === activePointerIdRef.current) {
         if (strokeUsesRawUpdateRef.current) {
           return;
         }
@@ -802,10 +1556,7 @@ const CanvasViewportInner = forwardRef<
         return;
       }
 
-      if (
-        interactionModeRef.current === 'erasing' &&
-        event.pointerId === activePointerIdRef.current
-      ) {
+      if (mode === 'erasing' && event.pointerId === activePointerIdRef.current) {
         if (strokeUsesRawUpdateRef.current) {
           return;
         }
@@ -813,13 +1564,45 @@ const CanvasViewportInner = forwardRef<
         return;
       }
 
-      // Live hover telemetry (e.g. hovering stylus above the graphics tablet)
+      // Idle hover: update telemetry and selection hover cursor
       if (activePointerIdRef.current === null) {
         updateTelemetryRefValues({
           pointerType: normalizePointerType(event.pointerType),
           pressure: clampPressure(event.pressure),
         });
+
+        if (
+          toolRef.current === 'lasso' &&
+          !isSpacePressedRef.current &&
+          (selectedStrokeIdsRef.current.size > 0 ||
+            selectedImageIdsRef.current.size > 0)
+        ) {
+          const bounds = getSelectionBounds(
+            strokesRef.current,
+            imagesRef.current,
+            selectedStrokeIdsRef.current,
+            selectedImageIdsRef.current,
+          );
+          const nextHover = bounds
+            ? cursorForSelectionHover(
+                hitTestSelection(getLocalPoint(event), bounds, cameraRef.current),
+              )
+            : null;
+          setSelectionHoverCursor((prev) => (prev === nextHover ? prev : nextHover));
+        }
       }
+    };
+
+    const handlePointerEnter = (event: PointerEvent) => {
+      positionCursorOverlay(event.clientX, event.clientY);
+    };
+
+    const handlePointerLeave = () => {
+      // Never hide the overlay cursor while a pointer is actively captured (stylus pressed/dragging)
+      if (activePointerIdRef.current !== null) {
+        return;
+      }
+      hideCursorOverlay();
     };
 
     const handlePointerUp = (event: PointerEvent) => {
@@ -851,24 +1634,36 @@ const CanvasViewportInner = forwardRef<
           cameraRef.current.zoom * zoomFactor,
         );
         baseDirtyRef.current = true;
-        if (activePointsRef.current.length > 0) {
+        if (activeLayerHasContentRef.current) {
           activeDirtyRef.current = true;
+        }
+        if (
+          selectedStrokeIdsRef.current.size > 0 ||
+          selectedImageIdsRef.current.size > 0
+        ) {
+          selectionUiDirtyRef.current = true;
         }
         updateTelemetryRefValues({
           zoomPercent: Math.round(cameraRef.current.zoom * 100),
         });
         scheduleFrame();
+        scheduleZoomSettleRedraw();
         return;
       }
 
-      // Plain wheel pans the canvas (Shift + wheel pans horizontally on standard mice)
       const panDx = event.shiftKey && dx === 0 ? -dy : -dx;
       const panDy = event.shiftKey && dx === 0 ? 0 : -dy;
 
       cameraRef.current = panCamera(cameraRef.current, panDx, panDy);
       baseDirtyRef.current = true;
-      if (activePointsRef.current.length > 0) {
+      if (activeLayerHasContentRef.current) {
         activeDirtyRef.current = true;
+      }
+      if (
+        selectedStrokeIdsRef.current.size > 0 ||
+        selectedImageIdsRef.current.size > 0
+      ) {
+        selectionUiDirtyRef.current = true;
       }
       scheduleFrame();
     };
@@ -890,65 +1685,109 @@ const CanvasViewportInner = forwardRef<
     };
 
     const handleKeyDown = (event: KeyboardEvent) => {
-      // Do not intercept keyboard shortcuts while user is typing a note title
-      if (isEditableElement(event.target)) {
+      if (shortcutsDisabledRef.current || isEditableElement(event.target)) {
         return;
       }
 
+      const map = shortcutsRef.current;
       const mod = event.ctrlKey || event.metaKey;
-      const lower = event.key.toLowerCase();
 
-      if (mod && !event.altKey) {
-        // Undo / Redo
-        if (lower === 'z') {
+      // 1. Action shortcuts (customizable)
+      if (matchesShortcut(event, map['action.undo'])) {
+        event.preventDefault();
+        performUndoRef.current();
+        return;
+      }
+      if (
+        matchesShortcut(event, map['action.redo']) ||
+        (!isBindingUsed(map, 'Ctrl+Shift+Z') &&
+          matchesShortcut(event, 'Ctrl+Shift+Z'))
+      ) {
+        event.preventDefault();
+        performRedoRef.current();
+        return;
+      }
+      if (matchesShortcut(event, map['action.duplicate'])) {
+        if (
+          selectedStrokeIdsRef.current.size > 0 ||
+          selectedImageIdsRef.current.size > 0
+        ) {
           event.preventDefault();
-          if (event.shiftKey) {
-            performRedoRef.current();
-          } else {
-            performUndoRef.current();
-          }
-          return;
+          duplicateSelectionRef.current();
         }
-        if (lower === 'y') {
+        return;
+      }
+      if (
+        matchesShortcut(event, map['action.delete']) ||
+        (!isBindingUsed(map, 'Backspace') &&
+          matchesShortcut(event, 'Backspace'))
+      ) {
+        if (
+          selectedStrokeIdsRef.current.size > 0 ||
+          selectedImageIdsRef.current.size > 0
+        ) {
           event.preventDefault();
-          performRedoRef.current();
-          return;
+          deleteSelectionRef.current();
         }
+        return;
+      }
+      if (matchesShortcut(event, map['action.resetView'])) {
+        event.preventDefault();
+        cameraRef.current = DEFAULT_CAMERA;
+        baseDirtyRef.current = true;
+        if (activeLayerHasContentRef.current) {
+          activeDirtyRef.current = true;
+        }
+        if (
+          selectedStrokeIdsRef.current.size > 0 ||
+          selectedImageIdsRef.current.size > 0
+        ) {
+          selectionUiDirtyRef.current = true;
+        }
+        updateTelemetryRefValues({
+          zoomPercent: Math.round(DEFAULT_CAMERA.zoom * 100),
+        });
+        scheduleFrame();
+        scheduleZoomSettleRedraw();
+        return;
+      }
 
-        // Prevent WebView2 built-in browser zoom and map Ctrl+0 to Reset View
-        if (event.key === '0') {
-          event.preventDefault();
-          cameraRef.current = DEFAULT_CAMERA;
-          baseDirtyRef.current = true;
-          if (activePointsRef.current.length > 0) {
-            activeDirtyRef.current = true;
-          }
-          updateTelemetryRefValues({
-            zoomPercent: Math.round(DEFAULT_CAMERA.zoom * 100),
-          });
-          scheduleFrame();
-          return;
+      // Prevent WebView2 built-in browser zoom on Ctrl + / -
+      if (
+        mod &&
+        !event.altKey &&
+        (event.key === '+' || event.key === '=' || event.key === '-')
+      ) {
+        event.preventDefault();
+        const { cssWidth, cssHeight } = metricsRef.current;
+        const center = { x: cssWidth / 2, y: cssHeight / 2 };
+        const factor = event.key === '-' ? 1 / 1.2 : 1.2;
+        cameraRef.current = zoomAtPoint(
+          cameraRef.current,
+          center,
+          cameraRef.current.zoom * factor,
+        );
+        baseDirtyRef.current = true;
+        if (activeLayerHasContentRef.current) {
+          activeDirtyRef.current = true;
         }
-        if (event.key === '+' || event.key === '=' || event.key === '-') {
-          event.preventDefault();
-          const { width, height } = viewportSizeRef.current;
-          const center = { x: width / 2, y: height / 2 };
-          const factor = event.key === '-' ? 1 / 1.2 : 1.2;
-          cameraRef.current = zoomAtPoint(
-            cameraRef.current,
-            center,
-            cameraRef.current.zoom * factor,
-          );
-          baseDirtyRef.current = true;
-          if (activePointsRef.current.length > 0) {
-            activeDirtyRef.current = true;
-          }
-          updateTelemetryRefValues({
-            zoomPercent: Math.round(cameraRef.current.zoom * 100),
-          });
-          scheduleFrame();
-          return;
+        if (
+          selectedStrokeIdsRef.current.size > 0 ||
+          selectedImageIdsRef.current.size > 0
+        ) {
+          selectionUiDirtyRef.current = true;
         }
+        updateTelemetryRefValues({
+          zoomPercent: Math.round(cameraRef.current.zoom * 100),
+        });
+        scheduleFrame();
+        scheduleZoomSettleRedraw();
+        return;
+      }
+
+      if (event.key === 'Escape') {
+        clearSelectionRef.current();
+        return;
       }
 
       if (event.code === 'Space') {
@@ -961,15 +1800,23 @@ const CanvasViewportInner = forwardRef<
         return;
       }
 
-      if (!mod && !event.altKey && !event.repeat) {
-        if (lower === 'p') {
-          onSelectToolRef.current('pen');
-        } else if (lower === 'm') {
-          onSelectToolRef.current('highlighter');
-        } else if (lower === 'e') {
-          onSelectToolRef.current('eraser');
-        } else if (lower === 'h') {
-          onSelectToolRef.current('pan');
+      // 2. Tool shortcuts (non-writing tools toggle back to lastWritingTool)
+      if (!event.repeat) {
+        if (matchesShortcut(event, map['tool.pen'])) {
+          event.preventDefault();
+          onToggleToolShortcutRef.current('pen');
+        } else if (matchesShortcut(event, map['tool.highlighter'])) {
+          event.preventDefault();
+          onToggleToolShortcutRef.current('highlighter');
+        } else if (matchesShortcut(event, map['tool.eraser'])) {
+          event.preventDefault();
+          onToggleToolShortcutRef.current('eraser');
+        } else if (matchesShortcut(event, map['tool.lasso'])) {
+          event.preventDefault();
+          onToggleToolShortcutRef.current('lasso');
+        } else if (matchesShortcut(event, map['tool.pan'])) {
+          event.preventDefault();
+          onToggleToolShortcutRef.current('pan');
         }
       }
     };
@@ -992,6 +1839,8 @@ const CanvasViewportInner = forwardRef<
     const supportsRawUpdate =
       'onpointerrawupdate' in window && window.isSecureContext;
 
+    container.addEventListener('pointerenter', handlePointerEnter);
+    container.addEventListener('pointerleave', handlePointerLeave);
     container.addEventListener('pointerdown', handlePointerDown);
     if (supportsRawUpdate) {
       container.addEventListener(
@@ -1016,6 +1865,8 @@ const CanvasViewportInner = forwardRef<
       resizeObserver.disconnect();
       dprMediaQuery?.removeEventListener('change', handleDprChange);
 
+      container.removeEventListener('pointerenter', handlePointerEnter);
+      container.removeEventListener('pointerleave', handlePointerLeave);
       container.removeEventListener('pointerdown', handlePointerDown);
       if (supportsRawUpdate) {
         container.removeEventListener(
@@ -1043,18 +1894,33 @@ const CanvasViewportInner = forwardRef<
         window.cancelAnimationFrame(rafIdRef.current);
         rafIdRef.current = null;
       }
+      if (zoomSettleTimerRef.current !== null) {
+        window.clearTimeout(zoomSettleTimerRef.current);
+        zoomSettleTimerRef.current = null;
+      }
     };
   }, []);
+
+  const isPanCursor = isPanning || isSpacePanning || tool === 'pan';
+  const effectiveCursorTool: ToolMode = isPanCursor ? 'pan' : tool;
+  const useCustomOverlayCursor = selectionHoverCursor === null;
+  const nativeCursor = selectionHoverCursor ?? 'none';
 
   return (
     <div
       ref={containerRef}
       className="canvas-viewport"
-      style={{ cursor: cursorCss }}
+      style={{ cursor: nativeCursor }}
       aria-label="Infinite vector drawing canvas"
     >
       <canvas ref={baseCanvasRef} className="canvas-layer" />
       <canvas ref={activeCanvasRef} className="canvas-layer canvas-layer-active" />
+      <CanvasCursorOverlay
+        ref={cursorOverlayRef}
+        tool={effectiveCursorTool}
+        isPressed={isPointerPressed || isPanning}
+        hiddenByMode={!useCustomOverlayCursor}
+      />
     </div>
   );
 });
