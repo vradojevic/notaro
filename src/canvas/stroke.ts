@@ -3,6 +3,7 @@ import type {
   BoundingBox,
   InkTool,
   InputPointerType,
+  PaperTheme,
   RenderStroke,
   StrokeData,
   StrokePoint,
@@ -35,13 +36,17 @@ export const DEFAULT_PEN_SIZE = 4;
 export const DEFAULT_HIGHLIGHTER_SIZE = 22;
 export const HIGHLIGHTER_OPACITY = 0.36;
 
+/**
+ * Inkodo-inspired tuned pen parameters: fluid curves, smooth rounded caps,
+ * natural pressure thinning, and zero jaggedness during rapid handwriting.
+ */
 export const DEFAULT_PEN_STYLE: StrokeStyle = {
   color: DEFAULT_PEN_COLOR,
   size: DEFAULT_PEN_SIZE,
   opacity: 1,
-  thinning: 0.6,
-  smoothing: 0.5,
-  streamline: 0.35,
+  thinning: 0.55,
+  smoothing: 0.68,
+  streamline: 0.52,
 };
 
 const EMPTY_BOUNDS: BoundingBox = {
@@ -64,9 +69,9 @@ export function createStrokeStyle(
       color,
       size,
       opacity: HIGHLIGHTER_OPACITY,
-      thinning: 0.12,
-      smoothing: 0.6,
-      streamline: 0.45,
+      thinning: 0.08,
+      smoothing: 0.72,
+      streamline: 0.58,
     };
   }
 
@@ -74,9 +79,9 @@ export function createStrokeStyle(
     color,
     size,
     opacity: 1,
-    thinning: 0.6,
-    smoothing: 0.5,
-    streamline: 0.35,
+    thinning: 0.55,
+    smoothing: 0.68,
+    streamline: 0.52,
   };
 }
 
@@ -105,8 +110,19 @@ export function normalizePointerType(pointerType: string): InputPointerType {
 }
 
 /**
+ * Gentle pressure easing curve with a small floor so light touch-downs and fast
+ * lift-offs always form smooth rounded tips rather than collapsed sharp shards.
+ */
+function easePenPressure(t: number): number {
+  const clamped = Math.max(0, Math.min(1, t));
+  return 0.08 + 0.92 * Math.pow(clamped, 0.85);
+}
+
+/**
  * Builds perfect-freehand stroke options.
- * Uses hardware pressure directly (simulatePressure: false) for pen input.
+ * - Uses hardware pressure directly (`simulatePressure: false`) for pen input.
+ * - Uses `cap: true` and `taper: false` on both start and end so fast lifts
+ *   always finish with smooth semicircular rounded caps instead of sharp cut-offs.
  */
 export function createStrokeOptions(
   pointerType: InputPointerType,
@@ -118,49 +134,139 @@ export function createStrokeOptions(
     thinning: style.thinning,
     smoothing: style.smoothing,
     streamline: style.streamline,
+    easing: easePenPressure,
     simulatePressure: pointerType !== 'pen',
     last: isComplete,
     start: {
       cap: true,
-      taper: 0,
+      taper: false,
     },
     end: {
       cap: true,
-      taper: 0,
+      taper: false,
     },
   };
 }
 
 /**
- * Converts a polygon outline from perfect-freehand into a smooth closed SVG path
- * using quadratic Bezier curves.
+ * Removes consecutive duplicate/near-duplicate outline vertices emitted by
+ * perfect-freehand around caps so quadratic Bezier midpoint curves remain
+ * strictly C1-smooth without sharp C0 pinch corners.
+ */
+export function cleanOutlineVertices(
+  outline: readonly number[][],
+): readonly [number, number][] {
+  const cleaned: [number, number][] = [];
+  const epsSq = 1e-4;
+
+  for (let i = 0; i < outline.length; i += 1) {
+    const pt = outline[i];
+    if (!pt || pt.length < 2) continue;
+    const x = pt[0] ?? 0;
+    const y = pt[1] ?? 0;
+    const prev = cleaned[cleaned.length - 1];
+    if (prev) {
+      const dx = x - prev[0];
+      const dy = y - prev[1];
+      if (dx * dx + dy * dy < epsSq) {
+        continue;
+      }
+    }
+    cleaned.push([x, y]);
+  }
+
+  // Also deduplicate wrap-around seam between last and first vertex
+  while (cleaned.length > 2) {
+    const first = cleaned[0];
+    const last = cleaned[cleaned.length - 1];
+    if (!first || !last) break;
+    const dx = last[0] - first[0];
+    const dy = last[1] - first[1];
+    if (dx * dx + dy * dy < epsSq) {
+      cleaned.pop();
+    } else {
+      break;
+    }
+  }
+
+  return cleaned;
+}
+
+/**
+ * Converts a polygon outline from perfect-freehand into a C1-continuous closed
+ * SVG path using quadratic Bezier midpoint curves (zero straight L segments).
  */
 export function getSvgPathFromStroke(outline: readonly number[][]): string {
-  const first = outline[0];
-  if (!first || first.length < 2) {
+  const pts = cleanOutlineVertices(outline);
+  const len = pts.length;
+  if (len === 0) {
     return '';
   }
 
-  const len = outline.length;
-  const commands: string[] = [`M ${first[0]} ${first[1]}`];
+  const first = pts[0];
+  const last = pts[len - 1];
+  if (!first || !last) {
+    return '';
+  }
+
+  const startX = (last[0] + first[0]) / 2;
+  const startY = (last[1] + first[1]) / 2;
+  const commands: string[] = [`M ${startX.toFixed(2)} ${startY.toFixed(2)}`];
 
   for (let i = 0; i < len; i += 1) {
-    const curr = outline[i];
-    const next = outline[(i + 1) % len];
-    if (!curr || !next) {
-      continue;
-    }
+    const curr = pts[i];
+    const next = pts[(i + 1) % len];
+    if (!curr || !next) continue;
 
-    const x0 = curr[0] ?? 0;
-    const y0 = curr[1] ?? 0;
-    const x1 = next[0] ?? 0;
-    const y1 = next[1] ?? 0;
-
-    commands.push(`Q ${x0} ${y0}, ${(x0 + x1) / 2} ${(y0 + y1) / 2}`);
+    const midX = (curr[0] + next[0]) / 2;
+    const midY = (curr[1] + next[1]) / 2;
+    commands.push(
+      `Q ${curr[0].toFixed(2)} ${curr[1].toFixed(2)}, ${midX.toFixed(2)} ${midY.toFixed(2)}`,
+    );
   }
 
   commands.push('Z');
   return commands.join(' ');
+}
+
+/**
+ * Imperatively builds a C1-continuous closed Path2D directly via quadraticCurveTo
+ * (avoids SVG string allocation/parsing in the hot drawing loop and guarantees
+ * smooth rounded ends without sharp seam corners).
+ */
+export function buildPath2DFromOutline(outline: readonly number[][]): Path2D {
+  const path = new Path2D();
+  const pts = cleanOutlineVertices(outline);
+  const len = pts.length;
+  if (len === 0) {
+    return path;
+  }
+
+  const first = pts[0];
+  const last = pts[len - 1];
+  if (!first || !last) {
+    return path;
+  }
+
+  const startX = (last[0] + first[0]) / 2;
+  const startY = (last[1] + first[1]) / 2;
+  path.moveTo(startX, startY);
+
+  for (let i = 0; i < len; i += 1) {
+    const curr = pts[i];
+    const next = pts[(i + 1) % len];
+    if (!curr || !next) continue;
+
+    path.quadraticCurveTo(
+      curr[0],
+      curr[1],
+      (curr[0] + next[0]) / 2,
+      (curr[1] + next[1]) / 2,
+    );
+  }
+
+  path.closePath();
+  return path;
 }
 
 /**
@@ -195,8 +301,18 @@ export function buildStrokePath2D(
   style: StrokeStyle,
   isComplete: boolean,
 ): Path2D {
-  const svgPath = buildStrokeSvgPath(points, pointerType, style, isComplete);
-  return svgPath ? new Path2D(svgPath) : new Path2D();
+  if (points.length === 0) {
+    return new Path2D();
+  }
+
+  const inputPoints: [number, number, number][] = points.map((p) => [
+    p.x,
+    p.y,
+    p.pressure,
+  ]);
+  const options = createStrokeOptions(pointerType, style, isComplete);
+  const outline = getStroke(inputPoints, options);
+  return buildPath2DFromOutline(outline);
 }
 
 /**
@@ -244,6 +360,62 @@ export function hydrateRenderStroke(data: StrokeData): RenderStroke {
     ...data,
     path2d: buildStrokePath2D(data.points, data.pointerType, data.style, true),
   };
+}
+
+export const DARK_MODE_INK_COLOR = '#f5f5f5';
+
+/**
+ * Parses a 3-digit or 6-digit hex color string into RGB channels [0..255].
+ * Returns null for non-hex formats.
+ */
+function parseHexRgb(hex: string): readonly [number, number, number] | null {
+  const trimmed = hex.trim();
+  const match = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(trimmed);
+  if (!match || !match[1]) {
+    return null;
+  }
+  const raw = match[1];
+  if (raw.length === 3) {
+    const r = Number.parseInt(`${raw[0]}${raw[0]}`, 16);
+    const g = Number.parseInt(`${raw[1]}${raw[1]}`, 16);
+    const b = Number.parseInt(`${raw[2]}${raw[2]}`, 16);
+    return [r, g, b];
+  }
+  const r = Number.parseInt(raw.slice(0, 2), 16);
+  const g = Number.parseInt(raw.slice(2, 4), 16);
+  const b = Number.parseInt(raw.slice(4, 6), 16);
+  return [r, g, b];
+}
+
+/**
+ * Returns true if the color is black or a very dark neutral grey (e.g. #000000, #18181b).
+ */
+export function isDarkNeutralColor(color: string): boolean {
+  const rgb = parseHexRgb(color);
+  if (!rgb) {
+    return false;
+  }
+  const [r, g, b] = rgb;
+  const maxChannel = Math.max(r, g, b);
+  const minChannel = Math.min(r, g, b);
+  return maxChannel <= 48 && maxChannel - minChannel <= 18;
+}
+
+/**
+ * Maps stored ink color to its render-time display color for the active paper theme.
+ * Never mutates persisted JSON data or Undo/Redo history:
+ * - On Dark paper, black/very-dark neutral strokes render as soft white (`#f5f5f5`).
+ * - On Light paper, the exact stored color is rendered as-is.
+ * - Chromatic colors (blue, red, green, yellow, etc.) are left unchanged.
+ */
+export function resolveInkDisplayColor(
+  storedColor: string,
+  theme: PaperTheme,
+): string {
+  if (theme === 'dark' && isDarkNeutralColor(storedColor)) {
+    return DARK_MODE_INK_COLOR;
+  }
+  return storedColor;
 }
 
 /**

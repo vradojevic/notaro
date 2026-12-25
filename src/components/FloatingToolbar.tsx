@@ -1,10 +1,11 @@
-import { memo, useEffect, useRef, useState, type MouseEvent } from 'react';
+import { memo, useEffect, useRef, useState, type ChangeEvent, type MouseEvent } from 'react';
 import {
   COLOR_PRESETS,
   HIGHLIGHTER_SIZE_PRESETS,
   HIGHLIGHTER_SIZE_RANGE,
   PEN_SIZE_PRESETS,
   PEN_SIZE_RANGE,
+  resolveInkDisplayColor,
 } from '../canvas/stroke.ts';
 import type {
   CanvasBackground,
@@ -15,6 +16,8 @@ import type {
   ToolMode,
 } from '../canvas/types.ts';
 
+import type { ShortcutMap } from '../settings/shortcuts.ts';
+
 interface FloatingToolbarProps {
   tool: ToolMode;
   activeInkTool: InkTool;
@@ -22,13 +25,15 @@ interface FloatingToolbarProps {
   inkSize: number;
   background: NoteBackground;
   history: HistoryStatus;
+  shortcuts: ShortcutMap;
   isSpacePanning: boolean;
-  strokeCount: number;
+  hasContent: boolean;
   onSelectTool: (tool: ToolMode) => void;
   onSelectColor: (color: string) => void;
   onSelectSize: (size: number) => void;
   onChangeBackground: (pattern: CanvasBackground) => void;
   onChangeTheme: (theme: PaperTheme) => void;
+  onInsertImageFile: (file: File) => void;
   onUndo: () => void;
   onRedo: () => void;
   onClear: () => void;
@@ -58,13 +63,15 @@ export const FloatingToolbar = memo(function FloatingToolbar({
   inkSize,
   background,
   history,
+  shortcuts,
   isSpacePanning,
-  strokeCount,
+  hasContent,
   onSelectTool,
   onSelectColor,
   onSelectSize,
   onChangeBackground,
   onChangeTheme,
+  onInsertImageFile,
   onUndo,
   onRedo,
   onClear,
@@ -72,6 +79,7 @@ export const FloatingToolbar = memo(function FloatingToolbar({
 }: FloatingToolbarProps) {
   const [openPopover, setOpenPopover] = useState<OpenPopover>(null);
   const toolbarRef = useRef<HTMLElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (openPopover === null) {
@@ -105,6 +113,7 @@ export const FloatingToolbar = memo(function FloatingToolbar({
   const penActive = tool === 'pen' && !isSpacePanning;
   const highlighterActive = tool === 'highlighter' && !isSpacePanning;
   const eraserActive = tool === 'eraser' && !isSpacePanning;
+  const lassoActive = tool === 'lasso' && !isSpacePanning;
   const panActive = tool === 'pan' || isSpacePanning;
 
   const sizePresets =
@@ -116,17 +125,35 @@ export const FloatingToolbar = memo(function FloatingToolbar({
     setOpenPopover((prev) => (prev === target ? null : target));
   };
 
+  const handleFileChange = (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (file) {
+      onInsertImageFile(file);
+    }
+    // Reset input so inserting the same file twice works cleanly
+    event.target.value = '';
+  };
+
   return (
     <nav
       ref={toolbarRef}
       className="floating-toolbar"
       aria-label="Canvas tools"
     >
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="image/png,image/jpeg,image/webp"
+        className="sr-only-file-input"
+        aria-label="Insert image file"
+        onChange={handleFileChange}
+      />
+
       {/* Primary tools */}
       <button
         type="button"
         className={`toolbar-btn${penActive ? ' is-active' : ''}`}
-        title="Pen tool (P)"
+        title={shortcuts['tool.pen'] ? `Pen tool (${shortcuts['tool.pen']})` : 'Pen tool'}
         aria-pressed={penActive}
         onClick={(e) => {
           onSelectTool('pen');
@@ -153,7 +180,7 @@ export const FloatingToolbar = memo(function FloatingToolbar({
       <button
         type="button"
         className={`toolbar-btn${highlighterActive ? ' is-active' : ''}`}
-        title="Highlighter tool (M)"
+        title={shortcuts['tool.highlighter'] ? `Highlighter tool (${shortcuts['tool.highlighter']})` : 'Highlighter tool'}
         aria-pressed={highlighterActive}
         onClick={(e) => {
           onSelectTool('highlighter');
@@ -180,7 +207,7 @@ export const FloatingToolbar = memo(function FloatingToolbar({
       <button
         type="button"
         className={`toolbar-btn${eraserActive ? ' is-active' : ''}`}
-        title="Stroke Eraser (E)"
+        title={shortcuts['tool.eraser'] ? `Stroke Eraser (${shortcuts['tool.eraser']})` : 'Stroke Eraser'}
         aria-pressed={eraserActive}
         onClick={(e) => {
           onSelectTool('eraser');
@@ -207,8 +234,36 @@ export const FloatingToolbar = memo(function FloatingToolbar({
 
       <button
         type="button"
+        className={`toolbar-btn${lassoActive ? ' is-active' : ''}`}
+        title={shortcuts['tool.lasso'] ? `Lasso Selection (${shortcuts['tool.lasso']})` : 'Lasso Selection'}
+        aria-pressed={lassoActive}
+        onClick={(e) => {
+          onSelectTool('lasso');
+          setOpenPopover(null);
+          blurAfterClick(e);
+        }}
+      >
+        <svg
+          className="toolbar-icon"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.9"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M7 22a5 5 0 0 1-2-4" />
+          <path d="M3.3 14A6.8 6.8 0 0 1 2 10c0-4.4 4.5-8 10-8s10 3.6 10 8-4.5 8-10 8a12 12 0 0 1-5-1" />
+          <path d="M5 18a2 2 0 1 0 0-4 2 2 0 0 0 0 4z" />
+        </svg>
+        <span>Lasso</span>
+      </button>
+
+      <button
+        type="button"
         className={`toolbar-btn toolbar-btn-icon${panActive ? ' is-active' : ''}`}
-        title="Pan tool (H or hold Space)"
+        title={shortcuts['tool.pan'] ? `Pan tool (${shortcuts['tool.pan']} to toggle, or hold Space)` : 'Pan tool (hold Space)'}
         aria-label="Pan"
         aria-pressed={panActive}
         onClick={(e) => {
@@ -240,7 +295,7 @@ export const FloatingToolbar = memo(function FloatingToolbar({
       <button
         type="button"
         className="toolbar-btn toolbar-btn-icon"
-        title="Undo (Ctrl+Z)"
+        title={shortcuts['action.undo'] ? `Undo (${shortcuts['action.undo']})` : 'Undo'}
         aria-label="Undo"
         disabled={!history.canUndo}
         onClick={(e) => {
@@ -266,7 +321,7 @@ export const FloatingToolbar = memo(function FloatingToolbar({
       <button
         type="button"
         className="toolbar-btn toolbar-btn-icon"
-        title="Redo (Ctrl+Y / Ctrl+Shift+Z)"
+        title={shortcuts['action.redo'] ? `Redo (${shortcuts['action.redo']})` : 'Redo'}
         aria-label="Redo"
         disabled={!history.canRedo}
         onClick={(e) => {
@@ -334,7 +389,7 @@ export const FloatingToolbar = memo(function FloatingToolbar({
             style={{
               width: `${Math.max(5, Math.min(14, inkSize * 0.65))}px`,
               height: `${Math.max(5, Math.min(14, inkSize * 0.65))}px`,
-              backgroundColor: inkColor,
+              backgroundColor: resolveInkDisplayColor(inkColor, background.theme),
               opacity: activeInkTool === 'highlighter' ? 0.55 : 1,
             }}
           />
@@ -383,6 +438,34 @@ export const FloatingToolbar = memo(function FloatingToolbar({
       </div>
 
       <span className="toolbar-divider" aria-hidden="true" />
+
+      {/* Insert Image */}
+      <button
+        type="button"
+        className="toolbar-btn toolbar-btn-icon"
+        title="Insert Image (PNG/JPG/WebP or Ctrl+V)"
+        aria-label="Insert Image"
+        onClick={(e) => {
+          setOpenPopover(null);
+          fileInputRef.current?.click();
+          blurAfterClick(e);
+        }}
+      >
+        <svg
+          className="toolbar-icon"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.9"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <rect x="3" y="3" width="18" height="18" rx="2" />
+          <circle cx="9" cy="9" r="2" />
+          <path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21" />
+        </svg>
+      </button>
 
       {/* Paper background & theme popover */}
       <div className="toolbar-popover-anchor">
@@ -467,9 +550,9 @@ export const FloatingToolbar = memo(function FloatingToolbar({
       <button
         type="button"
         className="toolbar-btn toolbar-btn-icon"
-        title="Clear all strokes"
+        title="Clear canvas"
         aria-label="Clear"
-        disabled={strokeCount === 0}
+        disabled={!hasContent}
         onClick={(e) => {
           onClear();
           setOpenPopover(null);
@@ -494,8 +577,9 @@ export const FloatingToolbar = memo(function FloatingToolbar({
 
       <button
         type="button"
-        className="toolbar-btn"
-        title="Reset View to 100% (Ctrl+0)"
+        className="toolbar-btn toolbar-btn-icon"
+        title={shortcuts['action.resetView'] ? `Reset View to 100% (${shortcuts['action.resetView']})` : 'Reset View to 100%'}
+        aria-label="Reset View"
         onClick={(e) => {
           onResetView();
           setOpenPopover(null);
@@ -515,7 +599,6 @@ export const FloatingToolbar = memo(function FloatingToolbar({
           <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
           <path d="M3 3v5h5" />
         </svg>
-        <span>Reset View</span>
       </button>
     </nav>
   );

@@ -3,8 +3,10 @@ import {
   exists,
   mkdir,
   readDir,
+  readFile,
   readTextFile,
   remove,
+  writeFile,
   writeTextFile,
 } from '@tauri-apps/plugin-fs';
 import {
@@ -18,6 +20,7 @@ import {
 } from './types.ts';
 
 const NOTES_DIR = 'Notaro';
+const ASSETS_DIR = 'Notaro/assets';
 
 function noteFilePath(id: string): string {
   // Sanitize id so only flat filenames inside Documents/Notaro/ can ever be accessed
@@ -25,19 +28,25 @@ function noteFilePath(id: string): string {
   return `${NOTES_DIR}/${safeId}.json`;
 }
 
+function assetFilePath(assetFile: string): string {
+  const safeName = assetFile.replace(/[^a-zA-Z0-9._-]/g, '_');
+  return `${ASSETS_DIR}/${safeName}`;
+}
+
 /**
- * Tauri 2 local filesystem adapter saving each note as a JSON file in Documents/Notaro/.
+ * Tauri 2 local filesystem adapter saving notes to Documents/Notaro/*.json
+ * and binary image assets to Documents/Notaro/assets/*.
  */
 export class TauriFsNoteStorage implements NoteStorage {
   readonly kind = 'tauri-fs' as const;
   readonly locationLabel = 'Documents/Notaro';
 
-  private async ensureNotesDir(): Promise<void> {
-    const dirExists = await exists(NOTES_DIR, {
+  private async ensureDir(dir: string): Promise<void> {
+    const dirExists = await exists(dir, {
       baseDir: BaseDirectory.Document,
     });
     if (!dirExists) {
-      await mkdir(NOTES_DIR, {
+      await mkdir(dir, {
         baseDir: BaseDirectory.Document,
         recursive: true,
       });
@@ -45,7 +54,7 @@ export class TauriFsNoteStorage implements NoteStorage {
   }
 
   async listNotes(): Promise<NoteSummary[]> {
-    await this.ensureNotesDir();
+    await this.ensureDir(NOTES_DIR);
     const entries = await readDir(NOTES_DIR, {
       baseDir: BaseDirectory.Document,
     });
@@ -73,7 +82,7 @@ export class TauriFsNoteStorage implements NoteStorage {
   }
 
   async loadNote(id: string): Promise<NoteDocument | null> {
-    await this.ensureNotesDir();
+    await this.ensureDir(NOTES_DIR);
     const path = noteFilePath(id);
     const fileExists = await exists(path, { baseDir: BaseDirectory.Document });
     if (!fileExists) {
@@ -85,7 +94,7 @@ export class TauriFsNoteStorage implements NoteStorage {
   }
 
   async saveNote(note: NoteDocument): Promise<void> {
-    await this.ensureNotesDir();
+    await this.ensureDir(NOTES_DIR);
     const path = noteFilePath(note.id);
     await writeTextFile(path, serializeNoteDocument(note), {
       baseDir: BaseDirectory.Document,
@@ -94,6 +103,30 @@ export class TauriFsNoteStorage implements NoteStorage {
 
   async deleteNote(id: string): Promise<void> {
     const path = noteFilePath(id);
+    const fileExists = await exists(path, { baseDir: BaseDirectory.Document });
+    if (fileExists) {
+      await remove(path, { baseDir: BaseDirectory.Document });
+    }
+  }
+
+  async saveAsset(assetFile: string, bytes: Uint8Array): Promise<void> {
+    await this.ensureDir(ASSETS_DIR);
+    await writeFile(assetFilePath(assetFile), bytes, {
+      baseDir: BaseDirectory.Document,
+    });
+  }
+
+  async loadAsset(assetFile: string): Promise<Uint8Array | null> {
+    const path = assetFilePath(assetFile);
+    const fileExists = await exists(path, { baseDir: BaseDirectory.Document });
+    if (!fileExists) {
+      return null;
+    }
+    return readFile(path, { baseDir: BaseDirectory.Document });
+  }
+
+  async deleteAsset(assetFile: string): Promise<void> {
+    const path = assetFilePath(assetFile);
     const fileExists = await exists(path, { baseDir: BaseDirectory.Document });
     if (fileExists) {
       await remove(path, { baseDir: BaseDirectory.Document });
