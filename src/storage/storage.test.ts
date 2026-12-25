@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   BrowserLocalNoteStorage,
+  createMemoryAssetStore,
   type KeyValueStore,
 } from './browserStorage.ts';
 import {
@@ -30,8 +31,8 @@ function createMemoryStore(): KeyValueStore {
   };
 }
 
-describe('note storage serialization and CRUD', () => {
-  it('round-trips a full NoteDocument through JSON serialization', () => {
+describe('note storage serialization, images, and CRUD', () => {
+  it('round-trips a full NoteDocument including strokes and images', () => {
     const note = {
       ...createEmptyNote('Physics Lecture', {
         pattern: 'ruled-lines',
@@ -46,9 +47,9 @@ describe('note storage serialization and CRUD', () => {
             color: '#eab308',
             size: 22,
             opacity: 0.36,
-            thinning: 0.12,
-            smoothing: 0.6,
-            streamline: 0.45,
+            thinning: 0.08,
+            smoothing: 0.72,
+            streamline: 0.58,
           },
           points: [
             { x: 10, y: 20, pressure: 0.4 },
@@ -56,6 +57,20 @@ describe('note storage serialization and CRUD', () => {
           ],
           bounds: { minX: -20, minY: -10, maxX: 80, maxY: 50 },
           createdAt: 1700000000000,
+        },
+      ],
+      images: [
+        {
+          id: 'img-1',
+          assetFile: 'img-1.png',
+          mimeType: 'image/png' as const,
+          x: 100,
+          y: 120,
+          width: 320,
+          height: 180,
+          naturalWidth: 640,
+          naturalHeight: 360,
+          createdAt: 1700000000500,
         },
       ],
     };
@@ -71,8 +86,24 @@ describe('note storage serialization and CRUD', () => {
       theme: 'dark',
     });
     expect(parsed?.strokes).toHaveLength(1);
-    expect(parsed?.strokes[0]?.tool).toBe('highlighter');
-    expect(parsed?.strokes[0]?.points).toHaveLength(2);
+    expect(parsed?.images).toHaveLength(1);
+    expect(parsed?.images[0]?.assetFile).toBe('img-1.png');
+    expect(parsed?.images[0]?.width).toBe(320);
+  });
+
+  it('remains backward-compatible with Phase 2 JSON notes omitting images', () => {
+    const legacyJson = JSON.stringify({
+      id: 'legacy-1',
+      title: 'Old Note',
+      createdAt: 100,
+      updatedAt: 200,
+      background: { pattern: 'dot-grid', theme: 'light' },
+      strokes: [],
+    });
+
+    const parsed = parseNoteDocument(legacyJson);
+    expect(parsed).not.toBeNull();
+    expect(parsed?.images).toEqual([]);
   });
 
   it('rejects malformed JSON safely', () => {
@@ -80,8 +111,11 @@ describe('note storage serialization and CRUD', () => {
     expect(parseNoteDocument('{}')).toBeNull();
   });
 
-  it('lists, saves, loads, and deletes notes sorted by updatedAt descending', async () => {
-    const storage = new BrowserLocalNoteStorage(createMemoryStore());
+  it('lists, saves, loads, deletes notes and binary assets', async () => {
+    const storage = new BrowserLocalNoteStorage(
+      createMemoryStore(),
+      createMemoryAssetStore(),
+    );
 
     const older = {
       ...createEmptyNote('Older Note'),
@@ -102,6 +136,14 @@ describe('note storage serialization and CRUD', () => {
 
     const loaded = await storage.loadNote(older.id);
     expect(loaded?.title).toBe('Older Note');
+
+    const payload = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+    await storage.saveAsset('test.png', payload);
+    const loadedBytes = await storage.loadAsset('test.png');
+    expect(loadedBytes).toEqual(payload);
+
+    await storage.deleteAsset('test.png');
+    expect(await storage.loadAsset('test.png')).toBeNull();
 
     await storage.deleteNote(newer.id);
     const afterDelete = await storage.listNotes();

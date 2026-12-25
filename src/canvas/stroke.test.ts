@@ -1,36 +1,59 @@
 import { describe, expect, it } from 'vitest';
 import {
+  DARK_MODE_INK_COLOR,
   DEFAULT_PEN_STYLE,
   HIGHLIGHTER_OPACITY,
   buildStrokeSvgPath,
   clampPressure,
+  cleanOutlineVertices,
   computeStrokeBounds,
   createStrokeOptions,
   createStrokeStyle,
   getSvgPathFromStroke,
   normalizePointerType,
+  resolveInkDisplayColor,
 } from './stroke.ts';
 
-describe('stroke generation and pressure handling', () => {
-  it('disables pressure simulation for pen input and enables it for mouse', () => {
+describe('stroke generation, rounded caps, and pressure handling', () => {
+  it('disables pressure simulation for pen and configures rounded caps without taper', () => {
     const penOptions = createStrokeOptions('pen', DEFAULT_PEN_STYLE, true);
     const mouseOptions = createStrokeOptions('mouse', DEFAULT_PEN_STYLE, true);
     const touchOptions = createStrokeOptions('touch', DEFAULT_PEN_STYLE, false);
 
     expect(penOptions.simulatePressure).toBe(false);
     expect(penOptions.last).toBe(true);
+    expect(penOptions.start).toEqual({ cap: true, taper: false });
+    expect(penOptions.end).toEqual({ cap: true, taper: false });
     expect(mouseOptions.simulatePressure).toBe(true);
     expect(touchOptions.simulatePressure).toBe(true);
     expect(touchOptions.last).toBe(false);
   });
 
-  it('creates distinct styles for pen and semi-transparent highlighter', () => {
+  it('removes consecutive duplicate vertices around caps to avoid sharp C0 seams', () => {
+    const cleaned = cleanOutlineVertices([
+      [0, 0],
+      [0, 0],
+      [10, 0],
+      [10, 10],
+      [0, 10],
+      [0, 0],
+    ]);
+    expect(cleaned).toEqual([
+      [0, 0],
+      [10, 0],
+      [10, 10],
+      [0, 10],
+    ]);
+  });
+
+  it('creates distinct Inkodo-tuned styles for pen and semi-transparent highlighter', () => {
     const penStyle = createStrokeStyle('pen', '#2563eb', 6);
     const hlStyle = createStrokeStyle('highlighter', '#eab308', 24);
 
     expect(penStyle.opacity).toBe(1);
     expect(penStyle.color).toBe('#2563eb');
     expect(penStyle.size).toBe(6);
+    expect(penStyle.smoothing).toBeGreaterThanOrEqual(0.65);
 
     expect(hlStyle.opacity).toBe(HIGHLIGHTER_OPACITY);
     expect(hlStyle.thinning).toBeLessThan(penStyle.thinning);
@@ -49,7 +72,7 @@ describe('stroke generation and pressure handling', () => {
     expect(clampPressure(Number.NaN)).toBe(0);
   });
 
-  it('builds a closed quadratic Bezier SVG path for strokes and single taps', () => {
+  it('builds a C1-continuous closed quadratic Bezier SVG path without L segments', () => {
     expect(getSvgPathFromStroke([])).toBe('');
 
     const path = buildStrokeSvgPath(
@@ -65,6 +88,7 @@ describe('stroke generation and pressure handling', () => {
 
     expect(path.startsWith('M ')).toBe(true);
     expect(path).toContain(' Q ');
+    expect(path).not.toContain(' L ');
     expect(path.endsWith(' Z')).toBe(true);
 
     const singleDotPath = buildStrokeSvgPath(
@@ -93,5 +117,18 @@ describe('stroke generation and pressure handling', () => {
       maxX: 36,
       maxY: 46,
     });
+  });
+
+  it('adapts black/dark-neutral ink to white on Dark paper without altering other colors', () => {
+    expect(resolveInkDisplayColor('#000000', 'dark')).toBe(DARK_MODE_INK_COLOR);
+    expect(resolveInkDisplayColor('#18181b', 'dark')).toBe(DARK_MODE_INK_COLOR);
+    expect(resolveInkDisplayColor('#18181b', 'light')).toBe('#18181b');
+    expect(resolveInkDisplayColor('#000', 'dark')).toBe(DARK_MODE_INK_COLOR);
+
+    // Non-neutral colors remain untouched in both themes
+    expect(resolveInkDisplayColor('#2563eb', 'dark')).toBe('#2563eb');
+    expect(resolveInkDisplayColor('#dc2626', 'dark')).toBe('#dc2626');
+    expect(resolveInkDisplayColor('#16a34a', 'dark')).toBe('#16a34a');
+    expect(resolveInkDisplayColor('#eab308', 'dark')).toBe('#eab308');
   });
 });
