@@ -28,7 +28,7 @@ export type PointerEventSource = 'raw' | 'move' | 'idle';
 
 export type InkTool = 'pen' | 'highlighter';
 
-export type ToolMode = 'pen' | 'highlighter' | 'eraser' | 'pan';
+export type ToolMode = 'pen' | 'highlighter' | 'eraser' | 'lasso' | 'pan';
 
 export type CanvasBackground =
   | 'blank'
@@ -73,10 +73,54 @@ export interface RenderStroke extends StrokeData {
   readonly path2d: Path2D;
 }
 
+export type ImageMimeType = 'image/png' | 'image/jpeg' | 'image/webp';
+
+/**
+ * Pure serializable canvas image placed in world coordinates beneath the ink layer.
+ * Binary bytes live separately in Documents/Notaro/assets/<assetFile>.
+ */
+export interface CanvasImageData {
+  readonly id: string;
+  readonly assetFile: string;
+  readonly mimeType: ImageMimeType;
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+  readonly naturalWidth: number;
+  readonly naturalHeight: number;
+  readonly createdAt: number;
+}
+
+/**
+ * Runtime renderable canvas image with a decoded bitmap ready for Canvas 2D drawImage.
+ */
+export interface RenderImage extends CanvasImageData {
+  readonly bitmap: HTMLImageElement;
+  readonly objectUrl?: string;
+}
+
 export interface ActiveStrokePreview {
   readonly tool: InkTool;
   readonly style: StrokeStyle;
   readonly path2d: Path2D;
+}
+
+export type ResizeHandle = 'nw' | 'ne' | 'sw' | 'se';
+
+export interface SelectionTransformPreview {
+  readonly translateX: number;
+  readonly translateY: number;
+  readonly scale: number;
+  readonly anchorX: number;
+  readonly anchorY: number;
+}
+
+export interface SelectionSummary {
+  readonly strokeCount: number;
+  readonly imageCount: number;
+  /** Screen-space bounding box of the active selection for positioning the floating action bar */
+  readonly screenBounds: BoundingBox | null;
 }
 
 export interface HistoryStatus {

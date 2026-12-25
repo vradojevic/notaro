@@ -35,6 +35,14 @@
       "allow": [{ "path": "$DOCUMENT/Notaro/**" }]
     },
     {
+      "identifier": "fs:allow-read-file",
+      "allow": [{ "path": "$DOCUMENT/Notaro/**" }]
+    },
+    {
+      "identifier": "fs:allow-write-file",
+      "allow": [{ "path": "$DOCUMENT/Notaro/**" }]
+    },
+    {
       "identifier": "fs:allow-remove",
       "allow": [{ "path": "$DOCUMENT/Notaro/**" }]
     }

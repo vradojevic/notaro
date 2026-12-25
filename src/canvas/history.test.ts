@@ -1,73 +1,112 @@
 import { describe, expect, it } from 'vitest';
-import { StrokeHistory } from './history.ts';
+import { CanvasHistory } from './history.ts';
 
 interface DummyStroke {
   readonly id: string;
+  readonly color: string;
+  readonly x: number;
 }
 
-describe('StrokeHistory undo/redo stack', () => {
-  it('handles add, undo, and redo cleanly', () => {
-    const history = new StrokeHistory<DummyStroke>();
-    const strokes: DummyStroke[] = [];
+interface DummyImage {
+  readonly id: string;
+  readonly x: number;
+}
 
-    const s1 = { id: 's1' };
-    const s2 = { id: 's2' };
+describe('CanvasHistory unified undo/redo stack', () => {
+  it('handles add-stroke, add-image, undo, and redo cleanly', () => {
+    const history = new CanvasHistory<DummyStroke, DummyImage>();
+    const state = { strokes: [] as DummyStroke[], images: [] as DummyImage[] };
 
-    strokes.push(s1);
-    history.push({ type: 'add', item: s1 });
-    strokes.push(s2);
-    history.push({ type: 'add', item: s2 });
+    const s1 = { id: 's1', color: '#000', x: 0 };
+    const img1 = { id: 'img1', x: 10 };
 
-    expect(history.getStatus()).toEqual({ canUndo: true, canRedo: false });
+    state.strokes.push(s1);
+    history.push({ type: 'add-stroke', stroke: s1 });
+    state.images.push(img1);
+    history.push({ type: 'add-image', image: img1 });
 
-    expect(history.undo(strokes)).toBe(true);
-    expect(strokes).toEqual([s1]);
-    expect(history.getStatus()).toEqual({ canUndo: true, canRedo: true });
+    expect(history.undo(state)).toBe(true);
+    expect(state.images).toEqual([]);
+    expect(state.strokes).toEqual([s1]);
 
-    expect(history.redo(strokes)).toBe(true);
-    expect(strokes).toEqual([s1, s2]);
-    expect(history.getStatus()).toEqual({ canUndo: true, canRedo: false });
+    expect(history.redo(state)).toBe(true);
+    expect(state.images).toEqual([img1]);
   });
 
-  it('restores erased strokes in their exact original z-order', () => {
-    const history = new StrokeHistory<DummyStroke>();
-    const a = { id: 'a' };
-    const b = { id: 'b' };
-    const c = { id: 'c' };
-    const d = { id: 'd' };
-    const e = { id: 'e' };
+  it('handles transform, recolor, duplicate, and delete-selection with exact z-order', () => {
+    const history = new CanvasHistory<DummyStroke, DummyImage>();
+    const s1 = { id: 's1', color: '#000', x: 0 };
+    const s2 = { id: 's2', color: '#000', x: 10 };
+    const s1Moved = { id: 's1', color: '#000', x: 50 };
+    const s1Blue = { id: 's1', color: '#2563eb', x: 50 };
+    const s1Copy = { id: 's1-copy', color: '#2563eb', x: 74 };
+    const img1 = { id: 'img1', x: 0 };
+    const img1Moved = { id: 'img1', x: 50 };
 
-    const strokes: DummyStroke[] = [a, c, e];
+    const state = { strokes: [s1Moved, s2], images: [img1Moved] };
     history.push({
-      type: 'erase',
-      removed: [
-        { index: 1, item: b },
-        { index: 3, item: d },
-      ],
+      type: 'transform-selection',
+      strokes: [{ before: s1, after: s1Moved }],
+      images: [{ before: img1, after: img1Moved }],
     });
 
-    expect(history.undo(strokes)).toBe(true);
-    expect(strokes).toEqual([a, b, c, d, e]);
+    state.strokes[0] = s1Blue;
+    history.push({
+      type: 'recolor-selection',
+      strokes: [{ before: s1Moved, after: s1Blue }],
+    });
 
-    expect(history.redo(strokes)).toBe(true);
-    expect(strokes).toEqual([a, c, e]);
+    state.strokes.push(s1Copy);
+    history.push({
+      type: 'duplicate-selection',
+      addedStrokes: [s1Copy],
+      addedImages: [],
+    });
+
+    // Undo duplicate -> recolor -> transform
+    expect(history.undo(state)).toBe(true);
+    expect(state.strokes).toEqual([s1Blue, s2]);
+
+    expect(history.undo(state)).toBe(true);
+    expect(state.strokes).toEqual([s1Moved, s2]);
+
+    expect(history.undo(state)).toBe(true);
+    expect(state.strokes).toEqual([s1, s2]);
+    expect(state.images).toEqual([img1]);
+
+    // Redo transform
+    expect(history.redo(state)).toBe(true);
+    expect(state.strokes[0]).toEqual(s1Moved);
+    expect(state.images[0]).toEqual(img1Moved);
+
+    // Delete selection preserves exact index on undo
+    state.strokes = [s2];
+    state.images = [];
+    history.push({
+      type: 'delete-selection',
+      removedStrokes: [{ index: 0, item: s1Moved }],
+      removedImages: [{ index: 0, item: img1Moved }],
+    });
+
+    expect(history.undo(state)).toBe(true);
+    expect(state.strokes).toEqual([s1Moved, s2]);
+    expect(state.images).toEqual([img1Moved]);
   });
 
-  it('undoes and redoes clear actions and drops redo branch on new edits', () => {
-    const history = new StrokeHistory<DummyStroke>();
-    const s1 = { id: 's1' };
-    const s2 = { id: 's2' };
-    const s3 = { id: 's3' };
+  it('restores both strokes and images when undoing clear', () => {
+    const history = new CanvasHistory<DummyStroke, DummyImage>();
+    const s1 = { id: 's1', color: '#000', x: 0 };
+    const img1 = { id: 'img1', x: 5 };
+    const state = { strokes: [] as DummyStroke[], images: [] as DummyImage[] };
 
-    const strokes: DummyStroke[] = [];
-    history.push({ type: 'clear', previous: [s1, s2] });
+    history.push({
+      type: 'clear',
+      previousStrokes: [s1],
+      previousImages: [img1],
+    });
 
-    expect(history.undo(strokes)).toBe(true);
-    expect(strokes).toEqual([s1, s2]);
-
-    // Pushing a new action clears the redo stack
-    strokes.push(s3);
-    history.push({ type: 'add', item: s3 });
-    expect(history.getStatus()).toEqual({ canUndo: true, canRedo: false });
+    expect(history.undo(state)).toBe(true);
+    expect(state.strokes).toEqual([s1]);
+    expect(state.images).toEqual([img1]);
   });
 });

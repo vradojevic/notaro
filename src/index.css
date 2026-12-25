@@ -84,6 +84,60 @@ body,
   pointer-events: none;
 }
 
+/* Razor-sharp HTML/SVG vector cursor overlay (imperatively moved via translate3d) */
+.canvas-cursor-overlay {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 22;
+  pointer-events: none;
+  opacity: 0;
+  will-change: transform;
+  transform: translate3d(-100px, -100px, 0);
+}
+
+.canvas-cursor-overlay.is-suppressed {
+  display: none;
+}
+
+.cursor-svg {
+  display: block;
+  overflow: visible;
+}
+
+.sr-only-file-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* Contextual floating bar above active Lasso / Image selection */
+.selection-action-bar {
+  position: fixed;
+  transform: translateX(-50%);
+  z-index: 28;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 5px 6px;
+  white-space: nowrap;
+  border-radius: 12px;
+  background: var(--surface-solid);
+  border: 1px solid var(--surface-border);
+  box-shadow: var(--surface-shadow);
+  color: var(--text-primary);
+}
+
+.toolbar-btn-danger:hover:not(:disabled) {
+  color: var(--danger);
+}
+
 /* Minimalist floating toolbar */
 .floating-toolbar {
   position: fixed;
@@ -110,7 +164,7 @@ body,
   left: calc(50% + 140px);
 }
 
-@media (max-width: 1180px) {
+@media (max-width: 1240px) {
   .floating-toolbar .toolbar-btn > span:not(.size-preview-dot):not(.toolbar-size-label) {
     display: none;
   }
@@ -695,4 +749,221 @@ body,
   background: #60a5fa;
   border-radius: 999px;
   transition: width 30ms linear;
+}
+
+/* Top-right Options / Settings gear button */
+.settings-trigger-btn {
+  position: fixed;
+  top: 16px;
+  right: 16px;
+  z-index: 25;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border-radius: 12px;
+  background: var(--surface-bg);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid var(--surface-border);
+  box-shadow: var(--surface-shadow);
+  color: var(--text-primary);
+  cursor: pointer;
+  transition: background-color 120ms ease, transform 120ms ease;
+}
+
+.settings-trigger-btn:hover {
+  background: var(--surface-solid);
+}
+
+.settings-trigger-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* Settings / Shortcuts modal */
+.settings-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(15, 23, 42, 0.36);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+}
+
+.settings-modal {
+  width: 100%;
+  max-width: 460px;
+  max-height: calc(100vh - 48px);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 18px 20px;
+  border-radius: 16px;
+  background: var(--surface-solid);
+  border: 1px solid var(--surface-border);
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.25);
+  color: var(--text-primary);
+}
+
+.settings-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.settings-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+}
+
+.settings-subtitle {
+  margin: 4px 0 0;
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--text-muted);
+}
+
+.settings-notice {
+  padding: 8px 10px;
+  border-radius: 9px;
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.settings-notice.is-warning {
+  background: rgba(245, 158, 11, 0.14);
+  color: #b45309;
+  border: 1px solid rgba(245, 158, 11, 0.3);
+}
+
+.app-shell.theme-dark .settings-notice.is-warning {
+  color: #fcd34d;
+}
+
+.settings-notice.is-error {
+  background: rgba(239, 68, 68, 0.14);
+  color: var(--danger);
+  border: 1px solid rgba(239, 68, 68, 0.3);
+}
+
+.settings-body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.settings-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.shortcut-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.shortcut-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: var(--hover-bg);
+}
+
+.shortcut-row-label {
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.shortcut-keycap {
+  min-width: 92px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 1px solid var(--surface-border);
+  background: var(--surface-solid);
+  color: var(--text-primary);
+  font-family:
+    'Cascadia Mono',
+    'Consolas',
+    ui-monospace,
+    SFMono-Regular,
+    monospace;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease;
+}
+
+.shortcut-keycap:hover {
+  border-color: var(--accent);
+}
+
+.shortcut-keycap.is-recording {
+  border-color: var(--accent);
+  background: rgba(37, 99, 235, 0.14);
+  color: var(--accent);
+}
+
+.shortcut-keycap.is-unassigned {
+  color: var(--text-muted);
+  font-style: italic;
+  font-weight: 400;
+}
+
+.settings-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-top: 10px;
+  border-top: 1px solid var(--divider);
+}
+
+.settings-reset-btn {
+  height: 34px;
+  padding: 0 12px;
+  border-radius: 9px;
+  border: 1px solid var(--surface-border);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.settings-reset-btn:hover {
+  background: var(--hover-bg);
+  color: var(--text-primary);
+}
+
+.settings-done-btn {
+  height: 34px;
+  padding: 0 16px;
+  border-radius: 9px;
+  border: none;
+  background: var(--active-bg);
+  color: var(--active-fg);
+  font-size: 12.5px;
+  font-weight: 550;
+  cursor: pointer;
+}
+
+.settings-done-btn:hover {
+  opacity: 0.9;
 }
