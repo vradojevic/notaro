@@ -9,6 +9,12 @@ import {
   prepareImageFromBlob,
 } from './canvas/imageLoader.ts';
 import {
+  exportNoteToPdfBytes,
+  type PdfExportOptions,
+} from './canvas/pdfExport.ts';
+import { DEFAULT_PDF_PAGE_GAP } from './canvas/pdfLayout.ts';
+import { inspectPdfBytes } from './canvas/pdfRenderer.ts';
+import {
   DEFAULT_FOUNTAIN_COLOR,
   DEFAULT_FOUNTAIN_SIZE,
   DEFAULT_HIGHLIGHTER_COLOR,
@@ -40,6 +46,7 @@ import type {
 } from './canvas/types.ts';
 import { FloatingToolbar } from './components/FloatingToolbar.tsx';
 import { NotesSidebar, type SaveStatus } from './components/NotesSidebar.tsx';
+import { PdfExportModal } from './components/PdfExportModal.tsx';
 import { SelectionActionBar } from './components/SelectionActionBar.tsx';
 import {
   SettingsModal,
@@ -72,6 +79,7 @@ import {
   type NoteDocument,
   type NoteSummary,
 } from './storage/index.ts';
+import { pickLocalPdfFile, saveLocalPdfFile } from './storage/fileDialogs.ts';
 
 const AUTOSAVE_DEBOUNCE_MS = 1000;
 
@@ -154,9 +162,14 @@ export function App() {
   const [selection, setSelection] = useState<SelectionSummary>(INITIAL_SELECTION);
   const [draftShape, setDraftShape] = useState<DraftShapeSummary | null>(null);
 
-  // Preferences, Customizable Shortcuts, and Recent Colors state
+  // Preferences, Customizable Shortcuts, Recent Colors, and PDF dialog state
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
   const [settingsTab, setSettingsTab] = useState<PreferencesTab>('inking');
+  const [pdfExportOpen, setPdfExportOpen] = useState<boolean>(false);
+  const [isPdfBusy, setIsPdfBusy] = useState<boolean>(false);
+  const [pdfError, setPdfError] = useState<string | null>(null);
+  const [activeNotePdfPageCount, setActiveNotePdfPageCount] =
+    useState<number>(0);
   const [preferences, setPreferences] = useState<AppPreferences>(() =>
     loadPreferences(),
   );
@@ -294,13 +307,28 @@ export function App() {
         }
       }
 
+      let pdfBytes: Uint8Array | null = null;
+      if (note.pdf) {
+        try {
+          pdfBytes = await storage.loadPdf(note.pdf.pdfFile);
+        } catch {
+          pdfBytes = null;
+        }
+      }
+
       activeNoteRef.current = note;
       isDirtyRef.current = false;
       setActiveNoteId(note.id);
       setActiveNoteTitle(note.title);
       setBackground(note.background);
+      setActiveNotePdfPageCount(note.pdf ? note.pdf.pageCount : 0);
       setSaveStatus('saved');
-      viewportRef.current?.loadDocument(note.strokes, hydratedImages);
+      viewportRef.current?.loadDocument(
+        note.strokes,
+        hydratedImages,
+        note.pdf ?? null,
+        pdfBytes,
+      );
     },
     [revokeActiveObjectUrls, storage],
   );
@@ -743,6 +771,13 @@ export function App() {
             // Ignore cleanup failure
           }
         }
+        if (toDelete.pdf) {
+          try {
+            await storage.deletePdf(toDelete.pdf.pdfFile);
+          } catch {
+            // Ignore cleanup failure
+          }
+        }
       }
 
       await storage.deleteNote(id);
@@ -812,6 +847,90 @@ export function App() {
     setSidebarOpen((prev) => !prev);
   }, []);
 
+  const handleImportPdf = useCallback(async () => {
+    setPdfError(null);
+    setIsPdfBusy(true);
+    try {
+      const picked = await pickLocalPdfFile();
+      if (!picked) {
+        return;
+      }
+
+      const pages = await inspectPdfBytes(picked.bytes, DEFAULT_PDF_PAGE_GAP);
+      if (pages.length === 0) {
+        throw new Error('Selected PDF contains no readable pages.');
+      }
+
+      await flushSave();
+      const baseTitle = picked.name.replace(/\.pdf$/i, '').trim() || 'Imported PDF';
+      const newNote = createEmptyNote(baseTitle, {
+        ...background,
+        pattern: 'blank',
+      });
+      const pdfFile = `${newNote.id}.pdf`;
+      await storage.savePdf(pdfFile, picked.bytes);
+
+      const noteWithPdf: NoteDocument = {
+        ...newNote,
+        pdf: {
+          pdfFile,
+          originalName: picked.name,
+          pageCount: pages.length,
+          pageGap: DEFAULT_PDF_PAGE_GAP,
+          pages,
+        },
+      };
+
+      await storage.saveNote(noteWithPdf);
+      upsertNoteSummary(noteWithPdf);
+      await applyActiveNote(noteWithPdf);
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Unable to import PDF file.';
+      setPdfError(msg);
+      setPdfExportOpen(false);
+    } finally {
+      setIsPdfBusy(false);
+    }
+  }, [applyActiveNote, background, flushSave, storage, upsertNoteSummary]);
+
+  const handleOpenExportPdf = useCallback(() => {
+    setPdfError(null);
+    setPdfExportOpen(true);
+  }, []);
+
+  const handleExportPdf = useCallback(
+    async (options: PdfExportOptions) => {
+      viewportRef.current?.commitDraftShape();
+      await flushSave();
+      const current = activeNoteRef.current;
+      if (!current) {
+        return;
+      }
+
+      setPdfError(null);
+      setIsPdfBusy(true);
+      try {
+        const pdfBytes = await exportNoteToPdfBytes(current, storage, options);
+        const saved = await saveLocalPdfFile(current.title, pdfBytes);
+        if (saved) {
+          setPdfExportOpen(false);
+        }
+      } catch (err) {
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'Unable to export PDF file.';
+        setPdfError(msg);
+      } finally {
+        setIsPdfBusy(false);
+      }
+    },
+    [flushSave, storage],
+  );
+
   const handleOpenSettings = useCallback(() => {
     setSettingsTab('inking');
     setSettingsOpen(true);
@@ -822,9 +941,11 @@ export function App() {
     setSettingsOpen(true);
   }, []);
 
+  const activeInkDisplayTheme: PaperTheme =
+    activeNotePdfPageCount > 0 ? 'light' : background.theme;
   const activeChipColor = resolveInkDisplayColor(
     activeInkColor,
-    background.theme,
+    activeInkDisplayTheme,
   );
   const showInkOnChip =
     !telemetry.isSpacePanning &&
@@ -844,6 +965,7 @@ export function App() {
         history={history}
         zoomPercent={telemetry.zoomPercent}
         shortcuts={shortcuts}
+        isPdfBusy={isPdfBusy}
         onToggleSidebar={handleToggleSidebar}
         onRenameActiveNote={handleRenameActiveNote}
         onUndo={handleUndo}
@@ -851,6 +973,10 @@ export function App() {
         onZoomIn={handleZoomIn}
         onZoomOut={handleZoomOut}
         onResetView={handleResetView}
+        onImportPdf={() => {
+          void handleImportPdf();
+        }}
+        onOpenExportPdf={handleOpenExportPdf}
         onOpenSettings={handleOpenSettings}
       />
 
@@ -889,7 +1015,7 @@ export function App() {
             eraserMatchCursor={preferences.eraserMatchCursor}
             background={background}
             shortcuts={shortcuts}
-            shortcutsDisabled={settingsOpen}
+            shortcutsDisabled={settingsOpen || pdfExportOpen}
             onSelectTool={handleSelectTool}
             onToggleToolShortcut={handleToggleToolShortcut}
             onTelemetryChange={setTelemetry}
@@ -986,6 +1112,37 @@ export function App() {
           />
         </main>
       </div>
+
+      {/* PDF Export Options Modal */}
+      <PdfExportModal
+        isOpen={pdfExportOpen}
+        noteTitle={activeNoteTitle}
+        hasPdfBackground={activeNotePdfPageCount > 0}
+        pdfPageCount={activeNotePdfPageCount}
+        isExporting={isPdfBusy}
+        errorMessage={pdfError}
+        onExport={(options) => {
+          void handleExportPdf(options);
+        }}
+        onClose={() => {
+          setPdfError(null);
+          setPdfExportOpen(false);
+        }}
+      />
+
+      {pdfError && !pdfExportOpen && (
+        <div className="app-error-toast" role="alert">
+          <span>{pdfError}</span>
+          <button
+            type="button"
+            className="app-error-toast-close"
+            aria-label="Dismiss message"
+            onClick={() => setPdfError(null)}
+          >
+            ✕
+          </button>
+        </div>
+      )}
 
       {/* Split Two-Column Preferences Window */}
       <SettingsModal

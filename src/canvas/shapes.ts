@@ -215,7 +215,7 @@ function pointToSegmentDistance(
 
 /**
  * Hit-tests a world point against the active draft shape's handles first, then its body.
- * Returns `null` when clicking outside (which signals finalization in Paint-style mode).
+ * Returns `null` when clicking outside (which signals draft finalization).
  */
 export function hitTestDraftShape(
   worldPoint: Point2D,
@@ -488,7 +488,7 @@ export function sampleDraftShapePoints(draft: DraftShape): StrokePoint[] {
 }
 
 /**
- * Converts a finalized Paint-style draft shape into a standard serializable `StrokeData`.
+ * Converts a finalized draft shape into a standard serializable `StrokeData`.
  * Uses `thinning: 0` and `smoothing: 0` so lines stay uniform & razor-straight and
  * rectangle corners / ellipses preserve exact geometric fidelity.
  */

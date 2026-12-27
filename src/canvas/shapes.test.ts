@@ -10,7 +10,7 @@ import {
 } from './shapes.ts';
 import type { DraftShape } from './types.ts';
 
-describe('Paint-style shape geometry, snapping, handles, and stroke conversion', () => {
+describe('Shape geometry, snapping, handles, and stroke conversion', () => {
   it('magnetically snaps near-horizontal and near-vertical lines without Shift', () => {
     // 2 degrees off horizontal over 100px -> snaps cleanly to horizontal
     const horiz = constrainShapeEnd(

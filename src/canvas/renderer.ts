@@ -1,5 +1,7 @@
 import { boundsIntersect, getViewportWorldBounds, worldToScreen } from './camera.ts';
 import { getImageBounds, getSelectionHandleScreenPositions } from './lasso.ts';
+import { getPdfPageBounds, getVisiblePdfPages } from './pdfLayout.ts';
+import type { PdfRenderLookup } from './pdfRenderer.ts';
 import { getDraftShapeHandleWorldPoints } from './shapes.ts';
 import { resolveInkDisplayColor } from './stroke.ts';
 import type {
@@ -8,6 +10,7 @@ import type {
   Camera,
   DraftShape,
   NoteBackground,
+  NotePdfDocument,
   PaperTheme,
   Point2D,
   RenderImage,
@@ -527,8 +530,12 @@ function renderStrokesTwoPass(
   theme: PaperTheme,
   effectiveZoom: number,
   hiddenIds?: ReadonlySet<string>,
+  useMultiplyHighlighter: boolean = theme === 'light',
 ): void {
-  // Pass 1: Highlighters (semi-transparent, beneath pen ink)
+  // Pass 1: Highlighters (translucent multiply on light/PDF paper so text beneath stays crisp)
+  if (useMultiplyHighlighter) {
+    ctx.globalCompositeOperation = 'multiply';
+  }
   for (let i = 0; i < strokes.length; i += 1) {
     const stroke = strokes[i];
     if (!stroke || stroke.tool !== 'highlighter') continue;
@@ -537,6 +544,9 @@ function renderStrokesTwoPass(
     ctx.globalAlpha = stroke.style.opacity;
     ctx.fillStyle = resolveInkDisplayColor(stroke.style.color, theme);
     ctx.fill(stroke.path2d);
+  }
+  if (useMultiplyHighlighter) {
+    ctx.globalCompositeOperation = 'source-over';
   }
 
   // Pass 2: Pen & Fountain Pen ink (opaque, crisp on top)
@@ -562,12 +572,94 @@ function renderStrokesTwoPass(
   ctx.globalAlpha = 1;
 }
 
+function renderPdfPagesLayer(
+  ctx: CanvasRenderingContext2D,
+  metrics: CanvasMetrics,
+  camera: Camera,
+  viewportBounds: BoundingBox,
+  pdfDoc: NotePdfDocument,
+  pdfLookup: PdfRenderLookup | null | undefined,
+  backdropTheme: PaperTheme,
+): void {
+  const candidates = getVisiblePdfPages(pdfDoc.pages, viewportBounds, 1);
+  if (candidates.length === 0) {
+    return;
+  }
+
+  const invZoom = 1 / Math.max(0.05, camera.zoom);
+  const borderWidth = Math.max(0.75, 1 * invZoom);
+
+  for (let i = 0; i < candidates.length; i += 1) {
+    const page = candidates[i];
+    if (!page) continue;
+
+    // Warm up neighbor pages asynchronously even if just outside the viewport
+    const renderedCanvas =
+      pdfLookup?.getPageCanvas(
+        page.pageNumber,
+        page.worldWidth,
+        page.worldHeight,
+        camera.zoom,
+        metrics.scaleX,
+      ) ?? null;
+
+    if (!boundsIntersect(getPdfPageBounds(page), viewportBounds)) {
+      continue;
+    }
+
+    ctx.save();
+    ctx.shadowColor =
+      backdropTheme === 'dark'
+        ? 'rgba(0, 0, 0, 0.55)'
+        : 'rgba(28, 25, 23, 0.14)';
+    ctx.shadowBlur = 18;
+    ctx.shadowOffsetX = 0;
+    ctx.shadowOffsetY = 4;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(page.worldX, page.worldY, page.worldWidth, page.worldHeight);
+    ctx.restore();
+
+    if (renderedCanvas && renderedCanvas.width > 0 && renderedCanvas.height > 0) {
+      ctx.drawImage(
+        renderedCanvas,
+        page.worldX,
+        page.worldY,
+        page.worldWidth,
+        page.worldHeight,
+      );
+    } else {
+      ctx.save();
+      ctx.fillStyle = pdfLookup?.isMissing ? '#b91c1c' : '#78716c';
+      ctx.font = `500 ${Math.round(14)}px "Plus Jakarta Sans", system-ui, sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      const label = pdfLookup?.isMissing
+        ? `PDF file missing (${pdfDoc.originalName}) · Page ${page.pageNumber}`
+        : `Loading page ${page.pageNumber} of ${pdfDoc.pageCount}…`;
+      ctx.fillText(
+        label,
+        page.worldX + page.worldWidth * 0.5,
+        page.worldY + page.worldHeight * 0.5,
+      );
+      ctx.restore();
+    }
+
+    ctx.strokeStyle =
+      backdropTheme === 'dark'
+        ? 'rgba(255, 255, 255, 0.14)'
+        : 'rgba(28, 25, 23, 0.14)';
+    ctx.lineWidth = borderWidth;
+    ctx.strokeRect(page.worldX, page.worldY, page.worldWidth, page.worldHeight);
+  }
+}
+
 /**
- * Renders the opaque base layer in strict 4-layer order:
- * 1. Paper fill + adaptive pattern
- * 2. Canvas images (underneath ink so users can write and highlight over them)
- * 3. Highlighters (semi-transparent)
- * 4. Pen strokes (opaque cached world-space Path2D rendered directly via world transform)
+ * Renders the opaque base layer in strict 5-layer order:
+ * 1. Paper fill + adaptive/static grid pattern
+ * 2. Imported PDF pages (viewport-culled, crisp vector-aligned world coordinates)
+ * 3. Canvas images (underneath ink so users can write and highlight over them)
+ * 4. Highlighters (multiply blend on light/PDF so PDF text stays razor-sharp)
+ * 5. Pen, Fountain Pen & Shape strokes (opaque cached world-space Path2D)
  */
 export function renderBaseLayer(
   ctx: CanvasRenderingContext2D,
@@ -578,12 +670,15 @@ export function renderBaseLayer(
   background: NoteBackground,
   hiddenStrokeIds?: ReadonlySet<string>,
   hiddenImageIds?: ReadonlySet<string>,
+  pdfDoc?: NotePdfDocument | null,
+  pdfLookup?: PdfRenderLookup | null,
 ): void {
   const palette = PAPER_PALETTES[background.theme];
 
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
   ctx.globalAlpha = 1;
+  ctx.globalCompositeOperation = 'source-over';
   setScreenTransform(ctx, metrics);
   ctx.fillStyle = palette.paper;
   ctx.fillRect(0, 0, metrics.cssWidth, metrics.cssHeight);
@@ -610,7 +705,20 @@ export function renderBaseLayer(
 
   setWorldTransform(ctx, metrics, camera);
 
-  // Layer 2: Canvas images underneath all ink
+  // Layer 2: Imported PDF pages (viewport-culled)
+  if (pdfDoc && pdfDoc.pages.length > 0) {
+    renderPdfPagesLayer(
+      ctx,
+      metrics,
+      camera,
+      viewportBounds,
+      pdfDoc,
+      pdfLookup,
+      background.theme,
+    );
+  }
+
+  // Layer 3: Canvas images underneath all ink
   ctx.globalAlpha = 1;
   for (let i = 0; i < images.length; i += 1) {
     const img = images[i];
@@ -621,14 +729,16 @@ export function renderBaseLayer(
     }
   }
 
-  // Layers 3 & 4: Highlighters under Pen ink (pure vector Path2D in world space)
+  // Layers 4 & 5: Highlighters under Pen/Fountain/Shape ink
+  const effectiveInkTheme: PaperTheme = pdfDoc ? 'light' : background.theme;
   renderStrokesTwoPass(
     ctx,
     strokes,
     viewportBounds,
-    background.theme,
+    effectiveInkTheme,
     camera.zoom,
     hiddenStrokeIds,
+    effectiveInkTheme === 'light',
   );
 }
 
@@ -804,7 +914,7 @@ export function renderActiveLayer(
     ctx.restore();
   }
 
-  // 5. Paint-style editable draft shape & crisp vector handles
+  // 5. Editable draft shape & crisp vector handles
   if (overlay.draftShape) {
     const draft = overlay.draftShape;
     const displayColor = resolveInkDisplayColor(draft.color, theme);

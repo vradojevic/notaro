@@ -220,5 +220,45 @@ describe('note storage serialization, images, and CRUD', () => {
     await storage.deleteNote(newer.id);
     const afterDelete = await storage.listNotes();
     expect(afterDelete.map((n) => n.id)).toEqual([older.id]);
+
+    // PDF binary storage round-trip
+    const pdfPayload = new Uint8Array([37, 80, 68, 70, 45, 49, 46, 55]);
+    await storage.savePdf('lecture.pdf', pdfPayload);
+    expect(await storage.loadPdf('lecture.pdf')).toEqual(pdfPayload);
+    await storage.deletePdf('lecture.pdf');
+    expect(await storage.loadPdf('lecture.pdf')).toBeNull();
+  });
+
+  it('round-trips notes with PDF metadata while keeping legacy notes without PDF compatible', () => {
+    const pdfNote = {
+      ...createEmptyNote('Algebra PDF'),
+      pdf: {
+        pdfFile: 'alg-1.pdf',
+        originalName: 'Algebra.pdf',
+        pageCount: 1,
+        pageGap: 32,
+        pages: [
+          {
+            pageNumber: 1,
+            widthPt: 595.28,
+            heightPt: 841.89,
+            worldX: -396.85,
+            worldY: 0,
+            worldWidth: 793.71,
+            worldHeight: 1122.52,
+          },
+        ],
+      },
+    };
+
+    const parsed = parseNoteDocument(serializeNoteDocument(pdfNote));
+    expect(parsed?.pdf?.pdfFile).toBe('alg-1.pdf');
+    expect(parsed?.pdf?.originalName).toBe('Algebra.pdf');
+    expect(parsed?.pdf?.pages).toHaveLength(1);
+
+    const legacyParsed = parseNoteDocument(
+      serializeNoteDocument(createEmptyNote('Plain Note')),
+    );
+    expect(legacyParsed?.pdf).toBeUndefined();
   });
 });

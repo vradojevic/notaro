@@ -67,7 +67,7 @@ export const PEN_PRESSURE_MID_FACTOR = 1.0;
 export const PEN_PRESSURE_MAX_FACTOR = 1.08;
 
 /**
- * Centralized tuning table for the Inkodo-inspired oblique Fountain Pen tool:
+ * Centralized tuning table for the oblique Fountain Pen tool:
  * - Sweeps a crisp, slanted flat chisel nib (`nibAngleDeg: -38°`, classic `/` angle,
  *   ~4.5:1 aspect ratio) so downstrokes (`↘`, `↓`) are broad and bold while up-right
  *   cross-strokes (`↗`) are razor-thin, with sharp slightly slanted start/end edges.
@@ -973,7 +973,7 @@ const TAUBIN_CORNER_DOT_THRESHOLD = 0.35;
 
 /**
  * Corner-preserving Taubin (lambda / mu) zero-shrinkage low-pass geometric filter:
- * - Eliminates high-frequency hand wobble & micro-kinks for Samsung Notes / Inkodo smoothness.
+ * - Eliminates high-frequency hand wobble & micro-kinks for smooth handwriting.
  * - Preserves small circular loops ('o', 'a', 'e', '8') with <0.6% shrinkage (unlike standard Gaussian blur).
  * - Pins endpoints and multi-scale verified sharp corners (V, M, W, Z, L, 7) with 0px distortion.
  * - Leaves pressure values untouched and never mutates input arrays.
@@ -1143,7 +1143,7 @@ function selectNibLeftCornerIndex(tx: number, ty: number): number {
 }
 
 /**
- * Computes clean single-contour clockwise oblique-nib subpaths for an Inkodo-style
+ * Computes clean single-contour clockwise oblique-nib subpaths for a
  * Fountain Pen stroke. Splitting cleanly only when the stroke crosses a nib axis
  * quadrant or sharp corner guarantees razor-sharp oblique edges, authentic directional
  * thick/thin calligraphy, zero self-intersections, and full 256-level Skia AA.
@@ -1371,7 +1371,7 @@ function formatFountainSubpathsSvg(
 
 /**
  * Builds a world-space Path2D object ready for silky-smooth anti-aliased Canvas 2D rendering.
- * - `fountain`: Inkodo-style oblique flat chisel nib (`-38°`) with sharp slanted edges and
+ * - `fountain`: oblique flat chisel nib (`-38°`) with sharp slanted edges and
  *   natural directional thick/thin calligraphy.
  * - `pen` / `highlighter`: Taubin zero-shrinkage smoothing + clean single-contour C1 Bezier ribbons.
  */
