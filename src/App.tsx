@@ -26,13 +26,16 @@ import {
 import type {
   CanvasBackground,
   DebugTelemetry,
+  DraftShapeSummary,
   EraserMode,
+  GridMode,
   HistoryStatus,
   InkTool,
   NoteBackground,
   PaperTheme,
   RenderImage,
   SelectionSummary,
+  ShapeKind,
   ToolMode,
 } from './canvas/types.ts';
 import { FloatingToolbar } from './components/FloatingToolbar.tsx';
@@ -42,6 +45,7 @@ import {
   SettingsModal,
   type PreferencesTab,
 } from './components/SettingsModal.tsx';
+import { ShapeActionBar } from './components/ShapeActionBar.tsx';
 import { TopCommandBar } from './components/TopCommandBar.tsx';
 import {
   loadRecentColors,
@@ -91,7 +95,11 @@ const INITIAL_SELECTION: SelectionSummary = {
   screenBounds: null,
 };
 
-function getToolDisplayLabel(tool: ToolMode, isSpacePanning: boolean): string {
+function getToolDisplayLabel(
+  tool: ToolMode,
+  isSpacePanning: boolean,
+  shapeKind: ShapeKind,
+): string {
   if (isSpacePanning || tool === 'pan') return 'Pan';
   switch (tool) {
     case 'pen':
@@ -100,6 +108,12 @@ function getToolDisplayLabel(tool: ToolMode, isSpacePanning: boolean): string {
       return 'Fountain Pen';
     case 'highlighter':
       return 'Highlighter';
+    case 'shape':
+      return shapeKind === 'rectangle'
+        ? 'Rectangle'
+        : shapeKind === 'ellipse'
+          ? 'Ellipse'
+          : 'Line';
     case 'eraser':
       return 'Eraser';
     case 'lasso':
@@ -130,12 +144,15 @@ export function App() {
   const [highlighterSize, setHighlighterSize] = useState<number>(
     DEFAULT_HIGHLIGHTER_SIZE,
   );
+  const [shapeKind, setShapeKind] = useState<ShapeKind>('line');
+  const [shapeColor, setShapeColor] = useState<string>(DEFAULT_PEN_COLOR);
+  const [shapeSize, setShapeSize] = useState<number>(DEFAULT_PEN_SIZE);
 
-  // Canvas HUD, History, and Selection state
+  // Canvas HUD, History, Selection, and Draft Shape state
   const [telemetry, setTelemetry] = useState<DebugTelemetry>(INITIAL_TELEMETRY);
   const [history, setHistory] = useState<HistoryStatus>(INITIAL_HISTORY);
   const [selection, setSelection] = useState<SelectionSummary>(INITIAL_SELECTION);
-  const [imageCount, setImageCount] = useState<number>(0);
+  const [draftShape, setDraftShape] = useState<DraftShapeSummary | null>(null);
 
   // Preferences, Customizable Shortcuts, and Recent Colors state
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
@@ -175,22 +192,30 @@ export function App() {
           ? 'pen'
           : lastWritingTool;
   const activeInkColor =
-    activeInkTool === 'highlighter'
-      ? highlighterColor
-      : activeInkTool === 'fountain'
-        ? fountainColor
-        : penColor;
+    tool === 'shape'
+      ? shapeColor
+      : activeInkTool === 'highlighter'
+        ? highlighterColor
+        : activeInkTool === 'fountain'
+          ? fountainColor
+          : penColor;
   const activeInkSize =
-    activeInkTool === 'highlighter'
-      ? highlighterSize
-      : activeInkTool === 'fountain'
-        ? fountainSize
-        : penSize;
+    tool === 'shape'
+      ? shapeSize
+      : activeInkTool === 'highlighter'
+        ? highlighterSize
+        : activeInkTool === 'fountain'
+          ? fountainSize
+          : penSize;
 
-  // Sync Atelier Light / Studio Obsidian theme token attribute on root <html>
+  const effectiveAppTheme: PaperTheme = preferences.syncAppThemeWithPaper
+    ? background.theme
+    : preferences.appTheme;
+
+  // Apply either the active note's paper theme (when synced) or the chosen app theme
   useEffect(() => {
-    document.documentElement.dataset.theme = background.theme;
-  }, [background.theme]);
+    document.documentElement.dataset.theme = effectiveAppTheme;
+  }, [effectiveAppTheme]);
 
   const revokeActiveObjectUrls = useCallback(() => {
     for (const url of activeObjectUrlsRef.current) {
@@ -274,7 +299,6 @@ export function App() {
       setActiveNoteId(note.id);
       setActiveNoteTitle(note.title);
       setBackground(note.background);
-      setImageCount(hydratedImages.length);
       setSaveStatus('saved');
       viewportRef.current?.loadDocument(note.strokes, hydratedImages);
     },
@@ -461,7 +485,19 @@ export function App() {
   }, []);
 
   const handleSelectColor = useCallback(
-    (color: string) => {
+    (color: string, commitRecent: boolean = true) => {
+      if (tool === 'shape') {
+        setShapeColor(color);
+        if (commitRecent) {
+          setRecentColors((prev) => {
+            const next = pushRecentColor(prev, color);
+            saveRecentColors(next);
+            return next;
+          });
+        }
+        return;
+      }
+
       const targetInkTool: InkTool =
         tool === 'pen' || tool === 'fountain' || tool === 'highlighter'
           ? tool
@@ -473,11 +509,13 @@ export function App() {
       } else {
         setPenColor(color);
       }
-      setRecentColors((prev) => {
-        const next = pushRecentColor(prev, color);
-        saveRecentColors(next);
-        return next;
-      });
+      if (commitRecent) {
+        setRecentColors((prev) => {
+          const next = pushRecentColor(prev, color);
+          saveRecentColors(next);
+          return next;
+        });
+      }
       if (tool !== 'pen' && tool !== 'fountain' && tool !== 'highlighter') {
         setToolState((prev) => selectToolState(prev, targetInkTool));
       }
@@ -487,6 +525,10 @@ export function App() {
 
   const handleSelectSize = useCallback(
     (size: number) => {
+      if (tool === 'shape') {
+        setShapeSize(size);
+        return;
+      }
       const targetInkTool: InkTool =
         tool === 'pen' || tool === 'fountain' || tool === 'highlighter'
           ? tool
@@ -502,9 +544,16 @@ export function App() {
     [lastWritingTool, tool],
   );
 
+  const handleCommitDraftShape = useCallback(() => {
+    viewportRef.current?.commitDraftShape();
+  }, []);
+
+  const handleCancelDraftShape = useCallback(() => {
+    viewportRef.current?.cancelDraftShape();
+  }, []);
+
   const handleDocumentChange = useCallback(
     (snapshot: CanvasDocumentSnapshot) => {
-      setImageCount(snapshot.images.length);
       const current = activeNoteRef.current;
       if (!current) {
         return;
@@ -537,6 +586,42 @@ export function App() {
     [scheduleAutoSave],
   );
 
+  const handleChangeGridMode = useCallback(
+    (gridMode: GridMode) => {
+      setBackground((prev) => {
+        const next: NoteBackground = { ...prev, gridMode };
+        const current = activeNoteRef.current;
+        if (current) {
+          scheduleAutoSave({
+            ...current,
+            background: next,
+            updatedAt: Date.now(),
+          });
+        }
+        return next;
+      });
+    },
+    [scheduleAutoSave],
+  );
+
+  const handleChangeGridSize = useCallback(
+    (gridSize: number) => {
+      setBackground((prev) => {
+        const next: NoteBackground = { ...prev, gridSize };
+        const current = activeNoteRef.current;
+        if (current) {
+          scheduleAutoSave({
+            ...current,
+            background: next,
+            updatedAt: Date.now(),
+          });
+        }
+        return next;
+      });
+    },
+    [scheduleAutoSave],
+  );
+
   const handleChangePaperTheme = useCallback(
     (theme: PaperTheme) => {
       setBackground((prev) => {
@@ -555,9 +640,24 @@ export function App() {
     [scheduleAutoSave],
   );
 
-  const handleToggleTheme = useCallback(() => {
-    handleChangePaperTheme(background.theme === 'light' ? 'dark' : 'light');
-  }, [background.theme, handleChangePaperTheme]);
+  const handleToggleSyncAppThemeWithPaper = useCallback((enabled: boolean) => {
+    setPreferences((prev) => {
+      const next: AppPreferences = {
+        ...prev,
+        syncAppThemeWithPaper: enabled,
+      };
+      savePreferences(next);
+      return next;
+    });
+  }, []);
+
+  const handleChangeAppTheme = useCallback((appTheme: PaperTheme) => {
+    setPreferences((prev) => {
+      const next: AppPreferences = { ...prev, appTheme };
+      savePreferences(next);
+      return next;
+    });
+  }, []);
 
   const handleCreateNote = useCallback(async () => {
     await flushSave();
@@ -696,10 +796,6 @@ export function App() {
     viewportRef.current?.redo();
   }, []);
 
-  const handleClear = useCallback(() => {
-    viewportRef.current?.clear();
-  }, []);
-
   const handleZoomIn = useCallback(() => {
     viewportRef.current?.zoomBy(1.2);
   }, []);
@@ -732,7 +828,10 @@ export function App() {
   );
   const showInkOnChip =
     !telemetry.isSpacePanning &&
-    (tool === 'pen' || tool === 'fountain' || tool === 'highlighter');
+    (tool === 'pen' ||
+      tool === 'fountain' ||
+      tool === 'highlighter' ||
+      tool === 'shape');
   const showEraserOnChip = !telemetry.isSpacePanning && tool === 'eraser';
 
   return (
@@ -744,7 +843,6 @@ export function App() {
         saveStatus={saveStatus}
         history={history}
         zoomPercent={telemetry.zoomPercent}
-        theme={background.theme}
         shortcuts={shortcuts}
         onToggleSidebar={handleToggleSidebar}
         onRenameActiveNote={handleRenameActiveNote}
@@ -753,7 +851,6 @@ export function App() {
         onZoomIn={handleZoomIn}
         onZoomOut={handleZoomOut}
         onResetView={handleResetView}
-        onToggleTheme={handleToggleTheme}
         onOpenSettings={handleOpenSettings}
       />
 
@@ -783,6 +880,7 @@ export function App() {
           <CanvasViewport
             ref={viewportRef}
             tool={tool}
+            shapeKind={shapeKind}
             inkColor={activeInkColor}
             inkSize={activeInkSize}
             penPressureEnabled={preferences.penPressureEnabled}
@@ -797,6 +895,7 @@ export function App() {
             onTelemetryChange={setTelemetry}
             onHistoryChange={setHistory}
             onSelectionChange={setSelection}
+            onDraftShapeChange={setDraftShape}
             onDocumentChange={handleDocumentChange}
           />
 
@@ -810,6 +909,13 @@ export function App() {
             onDelete={handleDeleteSelection}
           />
 
+          <ShapeActionBar
+            draftShape={draftShape}
+            sidebarOpen={sidebarOpen}
+            onCommit={handleCommitDraftShape}
+            onCancel={handleCancelDraftShape}
+          />
+
           {/* Discreet Bottom-Left Active Instrument Status Chip */}
           <div className="canvas-status-chip" aria-hidden="true">
             {showInkOnChip && (
@@ -821,7 +927,9 @@ export function App() {
                 }}
               />
             )}
-            <span>{getToolDisplayLabel(tool, telemetry.isSpacePanning)}</span>
+            <span>
+              {getToolDisplayLabel(tool, telemetry.isSpacePanning, shapeKind)}
+            </span>
             {showInkOnChip && (
               <>
                 <span className="status-chip-sep">·</span>
@@ -847,6 +955,7 @@ export function App() {
           {/* Zone 3: Signature Bottom Sculpted Studio Ink Tray */}
           <FloatingToolbar
             tool={tool}
+            shapeKind={shapeKind}
             activeInkTool={activeInkTool}
             inkColor={activeInkColor}
             inkSize={activeInkSize}
@@ -861,8 +970,8 @@ export function App() {
             background={background}
             shortcuts={shortcuts}
             isSpacePanning={telemetry.isSpacePanning}
-            hasContent={telemetry.strokeCount > 0 || imageCount > 0}
             onSelectTool={handleSelectTool}
+            onSelectShapeKind={setShapeKind}
             onSelectColor={handleSelectColor}
             onSelectSize={handleSelectSize}
             onTogglePenPressure={handleTogglePenPressure}
@@ -870,9 +979,10 @@ export function App() {
             onChangeEraserMode={handleChangeEraserMode}
             onToggleEraserMatchCursor={handleToggleEraserMatchCursor}
             onChangeBackground={handleChangeBackgroundPattern}
+            onChangeGridMode={handleChangeGridMode}
+            onChangeGridSize={handleChangeGridSize}
             onChangeTheme={handleChangePaperTheme}
             onInsertImageFile={handleInsertImageFile}
-            onClear={handleClear}
           />
         </main>
       </div>
@@ -883,10 +993,12 @@ export function App() {
         initialTab={settingsTab}
         shortcuts={shortcuts}
         penPressureEnabled={preferences.penPressureEnabled}
-        theme={background.theme}
+        syncAppThemeWithPaper={preferences.syncAppThemeWithPaper}
+        appTheme={effectiveAppTheme}
         storageLocation={storage.locationLabel}
         onTogglePenPressure={handleTogglePenPressure}
-        onChangeTheme={handleChangePaperTheme}
+        onToggleSyncAppThemeWithPaper={handleToggleSyncAppThemeWithPaper}
+        onChangeAppTheme={handleChangeAppTheme}
         onChangeShortcuts={handleChangeShortcuts}
         onClose={() => setSettingsOpen(false)}
       />

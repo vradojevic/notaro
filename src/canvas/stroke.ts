@@ -1389,7 +1389,8 @@ export function buildStrokePath2D(
     appendFountainSubpathsToPath2D(path, subpaths);
     return path;
   }
-  const smoothed = smoothStrokePoints(points, tool);
+  const smoothed =
+    style.smoothing === 0 ? points : smoothStrokePoints(points, tool);
   appendSmoothRibbonsToPath2D(path, smoothed, style, simulatePressure, tool);
   return path;
 }
@@ -1402,9 +1403,10 @@ export function buildStrokePath2D(
 export function buildStrokeCenterPath2D(
   points: readonly StrokePoint[],
   tool: InkTool = 'pen',
+  skipSmoothing: boolean = false,
 ): Path2D {
   const path = new Path2D();
-  const smoothed = smoothStrokePoints(points, tool);
+  const smoothed = skipSmoothing ? points : smoothStrokePoints(points, tool);
   const count = smoothed.length;
   if (count === 0) {
     return path;
@@ -1527,11 +1529,16 @@ export function hydrateRenderStroke(data: StrokeData): RenderStroke {
       data.simulatePressure,
       data.tool,
     ),
-    centerPath2d: buildStrokeCenterPath2D(data.points, data.tool),
+    centerPath2d: buildStrokeCenterPath2D(
+      data.points,
+      data.tool,
+      data.style.smoothing === 0,
+    ),
   };
 }
 
 export const DARK_MODE_INK_COLOR = '#f2efe9';
+export const LIGHT_MODE_INK_COLOR = '#1c1917';
 
 function parseHexRgb(hex: string): readonly [number, number, number] | null {
   const trimmed = hex.trim();
@@ -1567,7 +1574,23 @@ export function isDarkNeutralColor(color: string): boolean {
 }
 
 /**
- * Maps stored ink color to its render-time display color for the active paper theme.
+ * Returns true if the color is pure white or a near-white neutral (e.g. #ffffff, #f2efe9).
+ */
+export function isLightNeutralColor(color: string): boolean {
+  const rgb = parseHexRgb(color);
+  if (!rgb) {
+    return false;
+  }
+  const [r, g, b] = rgb;
+  const maxChannel = Math.max(r, g, b);
+  const minChannel = Math.min(r, g, b);
+  return minChannel >= 218 && maxChannel - minChannel <= 18;
+}
+
+/**
+ * Maps stored ink color to its render-time display color for the active note's paper:
+ * - On dark paper: black/dark neutral ink displays as white (#f2efe9).
+ * - On light paper: white/near-white neutral ink displays as dark ink (#1c1917).
  * Never mutates persisted JSON data or Undo/Redo history.
  */
 export function resolveInkDisplayColor(
@@ -1576,6 +1599,9 @@ export function resolveInkDisplayColor(
 ): string {
   if (theme === 'dark' && isDarkNeutralColor(storedColor)) {
     return DARK_MODE_INK_COLOR;
+  }
+  if (theme === 'light' && isLightNeutralColor(storedColor)) {
+    return LIGHT_MODE_INK_COLOR;
   }
   return storedColor;
 }

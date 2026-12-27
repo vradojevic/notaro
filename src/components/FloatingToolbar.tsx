@@ -8,6 +8,10 @@ import {
   type MouseEvent,
 } from 'react';
 import {
+  DEFAULT_GRID_SIZE,
+  GRID_SIZE_RANGE,
+} from '../canvas/renderer.ts';
+import {
   ERASER_SIZE_PRESETS,
   ERASER_SIZE_RANGE,
   FOUNTAIN_SIZE_PRESETS,
@@ -23,9 +27,11 @@ import {
 import type {
   CanvasBackground,
   EraserMode,
+  GridMode,
   InkTool,
   NoteBackground,
   PaperTheme,
+  ShapeKind,
   ToolMode,
 } from '../canvas/types.ts';
 import {
@@ -34,9 +40,11 @@ import {
   normalizeHexColor,
 } from '../settings/colors.ts';
 import type { ShortcutMap } from '../settings/shortcuts.ts';
+import { InlineColorPicker } from './InlineColorPicker.tsx';
 
 interface FloatingToolbarProps {
   tool: ToolMode;
+  shapeKind: ShapeKind;
   activeInkTool: InkTool;
   inkColor: string;
   inkSize: number;
@@ -51,21 +59,31 @@ interface FloatingToolbarProps {
   background: NoteBackground;
   shortcuts: ShortcutMap;
   isSpacePanning: boolean;
-  hasContent: boolean;
   onSelectTool: (tool: ToolMode) => void;
-  onSelectColor: (color: string) => void;
+  onSelectShapeKind: (kind: ShapeKind) => void;
+  onSelectColor: (color: string, commitRecent?: boolean) => void;
   onSelectSize: (size: number) => void;
   onTogglePenPressure: (enabled: boolean) => void;
   onChangeEraserSize: (size: number) => void;
   onChangeEraserMode: (mode: EraserMode) => void;
   onToggleEraserMatchCursor: () => void;
   onChangeBackground: (pattern: CanvasBackground) => void;
+  onChangeGridMode: (mode: GridMode) => void;
+  onChangeGridSize: (size: number) => void;
   onChangeTheme: (theme: PaperTheme) => void;
   onInsertImageFile: (file: File) => void;
-  onClear: () => void;
 }
 
-type OpenPopover = 'color' | 'size' | 'paper' | null;
+type OpenPopover = 'shape' | 'color' | 'size' | 'paper' | null;
+
+const SHAPE_OPTIONS: readonly {
+  readonly value: ShapeKind;
+  readonly label: string;
+}[] = [
+  { value: 'line', label: 'Line' },
+  { value: 'rectangle', label: 'Rectangle' },
+  { value: 'ellipse', label: 'Ellipse' },
+];
 
 const BACKGROUND_OPTIONS: readonly {
   readonly value: CanvasBackground;
@@ -92,6 +110,7 @@ function blurAfterClick(event: MouseEvent<HTMLButtonElement>): void {
 
 export const FloatingToolbar = memo(function FloatingToolbar({
   tool,
+  shapeKind,
   activeInkTool,
   inkColor,
   inkSize,
@@ -106,8 +125,8 @@ export const FloatingToolbar = memo(function FloatingToolbar({
   background,
   shortcuts,
   isSpacePanning,
-  hasContent,
   onSelectTool,
+  onSelectShapeKind,
   onSelectColor,
   onSelectSize,
   onTogglePenPressure,
@@ -115,18 +134,60 @@ export const FloatingToolbar = memo(function FloatingToolbar({
   onChangeEraserMode,
   onToggleEraserMatchCursor,
   onChangeBackground,
+  onChangeGridMode,
+  onChangeGridSize,
   onChangeTheme,
   onInsertImageFile,
-  onClear,
 }: FloatingToolbarProps) {
   const [openPopover, setOpenPopover] = useState<OpenPopover>(null);
   const [hexDraft, setHexDraft] = useState<string>(inkColor);
   const dockRef = useRef<HTMLElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const previewSwatchRef = useRef<HTMLSpanElement | null>(null);
+  const hexInputRef = useRef<HTMLInputElement | null>(null);
+  const customCoreRef = useRef<HTMLSpanElement | null>(null);
 
   useEffect(() => {
     setHexDraft(inkColor);
   }, [inkColor]);
+
+  // Imperatively updates only the preview swatch, HEX input, and wheel core during drag
+  // so dragging the color spectrum triggers ZERO React re-renders.
+  const handleLivePickerPreview = (hex: string) => {
+    if (previewSwatchRef.current) {
+      previewSwatchRef.current.style.backgroundColor = hex;
+    }
+    if (hexInputRef.current) {
+      hexInputRef.current.value = hex;
+    }
+    if (customCoreRef.current) {
+      customCoreRef.current.style.backgroundColor = hex;
+    }
+  };
+
+  const handleOpenEyeDropper = async () => {
+    type EyeDropperCtor = new () => {
+      open: () => Promise<{ sRGBHex: string }>;
+    };
+    const ctor = (
+      window as Window & { EyeDropper?: EyeDropperCtor }
+    ).EyeDropper;
+    if (!ctor) {
+      return;
+    }
+    try {
+      const result = await new ctor().open();
+      const normalized = normalizeHexColor(result.sRGBHex);
+      if (normalized) {
+        onSelectColor(normalized, true);
+      }
+    } catch {
+      // User cancelled eyedropper selection
+    }
+  };
+
+  const supportsEyeDropper =
+    typeof window !== 'undefined' && 'EyeDropper' in window;
 
   useEffect(() => {
     if (openPopover === null) {
@@ -160,9 +221,25 @@ export const FloatingToolbar = memo(function FloatingToolbar({
   const penActive = tool === 'pen' && !isSpacePanning;
   const fountainActive = tool === 'fountain' && !isSpacePanning;
   const highlighterActive = tool === 'highlighter' && !isSpacePanning;
+  const shapeActive = tool === 'shape' && !isSpacePanning;
   const eraserActive = tool === 'eraser' && !isSpacePanning;
   const lassoActive = tool === 'lasso' && !isSpacePanning;
   const panActive = tool === 'pan' || isSpacePanning;
+  const isInkToolActive = penActive || fountainActive || highlighterActive;
+  const showColorAndWeight = isInkToolActive || shapeActive;
+
+  // Close context-specific popovers if tool changes via keyboard shortcut
+  useEffect(() => {
+    if (!showColorAndWeight && openPopover === 'color') {
+      setOpenPopover(null);
+    }
+    if (!showColorAndWeight && !eraserActive && openPopover === 'size') {
+      setOpenPopover(null);
+    }
+    if (!shapeActive && openPopover === 'shape') {
+      setOpenPopover(null);
+    }
+  }, [eraserActive, openPopover, shapeActive, showColorAndWeight]);
 
   const penTipColor = resolveInkDisplayColor(penColor, background.theme);
   const fountainTipColor = resolveInkDisplayColor(
@@ -177,29 +254,35 @@ export const FloatingToolbar = memo(function FloatingToolbar({
 
   const sizePresets: readonly number[] = eraserActive
     ? ERASER_SIZE_PRESETS
-    : activeInkTool === 'highlighter'
-      ? HIGHLIGHTER_SIZE_PRESETS
-      : activeInkTool === 'fountain'
-        ? FOUNTAIN_SIZE_PRESETS
-        : PEN_SIZE_PRESETS;
+    : shapeActive
+      ? PEN_SIZE_PRESETS
+      : activeInkTool === 'highlighter'
+        ? HIGHLIGHTER_SIZE_PRESETS
+        : activeInkTool === 'fountain'
+          ? FOUNTAIN_SIZE_PRESETS
+          : PEN_SIZE_PRESETS;
   const sizeRange = eraserActive
     ? ERASER_SIZE_RANGE
-    : activeInkTool === 'highlighter'
-      ? HIGHLIGHTER_SIZE_RANGE
-      : activeInkTool === 'fountain'
-        ? FOUNTAIN_SIZE_RANGE
-        : PEN_SIZE_RANGE;
+    : shapeActive
+      ? PEN_SIZE_RANGE
+      : activeInkTool === 'highlighter'
+        ? HIGHLIGHTER_SIZE_RANGE
+        : activeInkTool === 'fountain'
+          ? FOUNTAIN_SIZE_RANGE
+          : PEN_SIZE_RANGE;
   const activeWeightValue = eraserActive ? eraserSize : inkSize;
   const handleSelectWeightValue = eraserActive
     ? onChangeEraserSize
     : onSelectSize;
   const sizeTitle = eraserActive
     ? 'Eraser Settings'
-    : activeInkTool === 'highlighter'
-      ? 'Highlighter Weight'
-      : activeInkTool === 'fountain'
-        ? 'Fountain Nib Weight'
-        : 'Pen Weight';
+    : shapeActive
+      ? 'Shape Line Weight'
+      : activeInkTool === 'highlighter'
+        ? 'Highlighter Weight'
+        : activeInkTool === 'fountain'
+          ? 'Fountain Nib Weight'
+          : 'Pen Weight';
 
   const isCustomColorActive = !QUICK_TOOLBAR_COLORS.some(
     (p) => p.value.toLowerCase() === inkColor.toLowerCase(),
@@ -380,6 +463,115 @@ export const FloatingToolbar = memo(function FloatingToolbar({
           <span className="dock-active-pip" aria-hidden="true" />
         </button>
 
+        {/* Shapes (Line / Rectangle / Ellipse) with upward shape picker popover */}
+        <div className="dock-popover-anchor">
+          <button
+            type="button"
+            className={`dock-tool-btn${shapeActive ? ' is-active' : ''}${openPopover === 'shape' ? ' is-open' : ''}`}
+            data-tooltip={
+              shortcuts['tool.shape']
+                ? `Shapes  ${shortcuts['tool.shape']}`
+                : 'Shapes'
+            }
+            aria-label="Shapes"
+            aria-pressed={shapeActive}
+            aria-expanded={openPopover === 'shape'}
+            onClick={(e) => {
+              if (!shapeActive) {
+                onSelectTool('shape');
+                setOpenPopover('shape');
+              } else {
+                togglePopover('shape');
+              }
+              blurAfterClick(e);
+            }}
+          >
+            <svg
+              className="dock-icon"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.9"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              {shapeKind === 'line' && (
+                <>
+                  <line x1="5" y1="19" x2="19" y2="5" />
+                  <circle cx="5" cy="19" r="1.6" fill="currentColor" />
+                  <circle cx="19" cy="5" r="1.6" fill="currentColor" />
+                </>
+              )}
+              {shapeKind === 'rectangle' && (
+                <rect x="4" y="6" width="16" height="12" rx="1.5" />
+              )}
+              {shapeKind === 'ellipse' && (
+                <ellipse cx="12" cy="12" rx="8.5" ry="6.5" />
+              )}
+            </svg>
+            <span className="dock-active-pip" aria-hidden="true" />
+          </button>
+
+          {openPopover === 'shape' && (
+            <div
+              className="dock-popover dock-popover-shapes"
+              role="dialog"
+              aria-label="Select shape"
+            >
+              <div className="popover-section-title">Shape</div>
+              <div className="shape-picker-row">
+                {SHAPE_OPTIONS.map((option) => {
+                  const isSelected = shapeKind === option.value;
+                  return (
+                    <button
+                      key={option.value}
+                      type="button"
+                      className={`shape-option-btn${isSelected ? ' is-active' : ''}`}
+                      aria-pressed={isSelected}
+                      onClick={(e) => {
+                        onSelectShapeKind(option.value);
+                        onSelectTool('shape');
+                        setOpenPopover(null);
+                        blurAfterClick(e);
+                      }}
+                    >
+                      <svg
+                        className="shape-option-icon"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="1.9"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        aria-hidden="true"
+                      >
+                        {option.value === 'line' && (
+                          <>
+                            <line x1="5" y1="19" x2="19" y2="5" />
+                            <circle cx="5" cy="19" r="1.5" fill="currentColor" />
+                            <circle cx="19" cy="5" r="1.5" fill="currentColor" />
+                          </>
+                        )}
+                        {option.value === 'rectangle' && (
+                          <rect x="4" y="6" width="16" height="12" rx="1.5" />
+                        )}
+                        {option.value === 'ellipse' && (
+                          <ellipse cx="12" cy="12" rx="8.5" ry="6.5" />
+                        )}
+                      </svg>
+                      <span>{option.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="shape-picker-hint">
+                Hold Shift for 45° / square / circle
+              </div>
+            </div>
+          )}
+        </div>
+
         {/* Eraser */}
         <button
           type="button"
@@ -486,9 +678,12 @@ export const FloatingToolbar = memo(function FloatingToolbar({
 
       <span className="dock-divider" aria-hidden="true" />
 
-      {/* Center Cluster: Architectural Ink Wells + Instant Stroke Weight Pill */}
-      <div className="dock-cluster">
-        <div className="ink-wells" role="group" aria-label="Ink wells">
+      {/* Center Cluster: Fixed-width contextual controls (prevents dock width jumping) */}
+      <div
+        className={`dock-cluster dock-cluster-context${!showColorAndWeight && !eraserActive ? ' is-empty' : ''}`}
+      >
+        {showColorAndWeight && (
+          <div className="ink-wells" role="group" aria-label="Ink wells">
           {QUICK_TOOLBAR_COLORS.map((preset) => {
             const isSelected =
               inkColor.toLowerCase() === preset.value.toLowerCase();
@@ -537,13 +732,16 @@ export const FloatingToolbar = memo(function FloatingToolbar({
               }}
             >
               <span
-                className="ink-well-dot is-wheel"
-                style={
-                  isCustomColorActive
-                    ? { background: activeDisplayColor }
-                    : undefined
-                }
-              />
+                className={`ink-well-dot is-wheel${isCustomColorActive ? ' has-custom-color' : ''}`}
+              >
+                {isCustomColorActive && (
+                  <span
+                    ref={customCoreRef}
+                    className="ink-well-wheel-core"
+                    style={{ backgroundColor: activeDisplayColor }}
+                  />
+                )}
+              </span>
             </button>
 
             {openPopover === 'color' && (
@@ -591,24 +789,20 @@ export const FloatingToolbar = memo(function FloatingToolbar({
                 <div className="palette-divider" />
 
                 <div className="palette-custom-row">
-                  <label
+                  <div
                     className="palette-picker-label"
-                    title="Pick custom color"
+                    title="Current color"
+                    aria-hidden="true"
                   >
-                    <input
-                      type="color"
-                      className="palette-native-picker"
-                      value={normalizeHexColor(inkColor) ?? '#1c1917'}
-                      aria-label="Custom color picker"
-                      onChange={(e) => onSelectColor(e.target.value)}
-                    />
                     <span
+                      ref={previewSwatchRef}
                       className="palette-picker-preview"
                       style={{ backgroundColor: activeDisplayColor }}
                     />
-                  </label>
+                  </div>
 
                   <input
+                    ref={hexInputRef}
                     type="text"
                     className="palette-hex-input"
                     value={hexDraft}
@@ -644,7 +838,42 @@ export const FloatingToolbar = memo(function FloatingToolbar({
                       }
                     }}
                   />
+
+                  {supportsEyeDropper && (
+                    <button
+                      type="button"
+                      className="palette-eyedropper-btn"
+                      title="Pick color from screen"
+                      aria-label="Pick color from screen"
+                      onClick={(e) => {
+                        void handleOpenEyeDropper();
+                        blurAfterClick(e);
+                      }}
+                    >
+                      <svg
+                        width="14"
+                        height="14"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="1.9"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        aria-hidden="true"
+                      >
+                        <path d="m2 22 1-1h3l9-9" />
+                        <path d="M3 21v-3l9-9" />
+                        <path d="m15 6 3.4-3.4a2.1 2.1 0 1 1 3 3L18 9l.4.4a2.1 2.1 0 1 1-3 3l-3.8-3.8a2.1 2.1 0 1 1 3-3l.4.4Z" />
+                      </svg>
+                    </button>
+                  )}
                 </div>
+
+                <InlineColorPicker
+                  color={normalizeHexColor(inkColor) ?? '#1c1917'}
+                  onLivePreview={handleLivePickerPreview}
+                  onCommit={(hex) => onSelectColor(hex, true)}
+                />
 
                 {recentColors.length > 0 && (
                   <div className="palette-group">
@@ -685,8 +914,43 @@ export const FloatingToolbar = memo(function FloatingToolbar({
             )}
           </div>
         </div>
+        )}
+
+        {eraserActive && (
+          <div
+            className="eraser-mode-pill"
+            role="group"
+            aria-label="Eraser mode"
+          >
+            <button
+              type="button"
+              className={`eraser-mode-btn${eraserMode === 'stroke' ? ' is-active' : ''}`}
+              title="Erases entire stroke on touch"
+              aria-pressed={eraserMode === 'stroke'}
+              onClick={(e) => {
+                onChangeEraserMode('stroke');
+                blurAfterClick(e);
+              }}
+            >
+              Stroke
+            </button>
+            <button
+              type="button"
+              className={`eraser-mode-btn${eraserMode === 'area' ? ' is-active' : ''}`}
+              title="Erases only the path covered by the cursor circle"
+              aria-pressed={eraserMode === 'area'}
+              onClick={(e) => {
+                onChangeEraserMode('area');
+                blurAfterClick(e);
+              }}
+            >
+              Area
+            </button>
+          </div>
+        )}
 
         {/* Instant 3 Weight Dots + Clickable Mono Precision Popover Trigger */}
+        {(showColorAndWeight || eraserActive) && (
         <div className="dock-popover-anchor">
           <div
             className="weight-pill"
@@ -894,7 +1158,17 @@ export const FloatingToolbar = memo(function FloatingToolbar({
                   {/* Live stroke preview (true oblique calligraphy nib for Fountain Pen) */}
                   <div className="stroke-live-preview" aria-hidden="true">
                     <svg viewBox="0 0 200 44" width="100%" height="44">
-                      {activeInkTool === 'fountain' ? (
+                      {shapeActive ? (
+                        <line
+                          x1="22"
+                          y1="22"
+                          x2="178"
+                          y2="22"
+                          stroke={activeDisplayColor}
+                          strokeWidth={Math.min(26, Math.max(1.5, inkSize))}
+                          strokeLinecap="round"
+                        />
+                      ) : activeInkTool === 'fountain' ? (
                         <path
                           d={buildStrokeSvgPath(
                             FOUNTAIN_PREVIEW_POINTS,
@@ -939,7 +1213,7 @@ export const FloatingToolbar = memo(function FloatingToolbar({
                     <span className="size-slider-value">{inkSize}px</span>
                   </label>
 
-                  {activeInkTool !== 'highlighter' && (
+                  {!shapeActive && activeInkTool !== 'highlighter' && (
                     <div className="popover-toggle-row">
                       <span className="size-slider-label">Pen Pressure</span>
                       <button
@@ -961,6 +1235,7 @@ export const FloatingToolbar = memo(function FloatingToolbar({
             </div>
           )}
         </div>
+        )}
       </div>
 
       <span className="dock-divider" aria-hidden="true" />
@@ -1055,7 +1330,54 @@ export const FloatingToolbar = memo(function FloatingToolbar({
                 })}
               </div>
 
-              <div className="popover-section-title">Theme</div>
+              {background.pattern !== 'blank' && (
+                <>
+                  <div className="popover-section-title">Grid Scale</div>
+                  <div className="paper-theme-row">
+                    <button
+                      type="button"
+                      className={`popover-chip${(background.gridMode ?? 'dynamic') === 'dynamic' ? ' is-active' : ''}`}
+                      onClick={(e) => {
+                        onChangeGridMode('dynamic');
+                        blurAfterClick(e);
+                      }}
+                    >
+                      Dynamic
+                    </button>
+                    <button
+                      type="button"
+                      className={`popover-chip${background.gridMode === 'static' ? ' is-active' : ''}`}
+                      onClick={(e) => {
+                        onChangeGridMode('static');
+                        blurAfterClick(e);
+                      }}
+                    >
+                      Static
+                    </button>
+                  </div>
+
+                  {background.gridMode === 'static' && (
+                    <label className="size-slider-row">
+                      <span className="size-slider-label">Size</span>
+                      <input
+                        type="range"
+                        min={GRID_SIZE_RANGE.min}
+                        max={GRID_SIZE_RANGE.max}
+                        step={GRID_SIZE_RANGE.step}
+                        value={background.gridSize ?? DEFAULT_GRID_SIZE}
+                        onChange={(e) =>
+                          onChangeGridSize(Number(e.target.value))
+                        }
+                      />
+                      <span className="size-slider-value">
+                        {background.gridSize ?? DEFAULT_GRID_SIZE}px
+                      </span>
+                    </label>
+                  )}
+                </>
+              )}
+
+              <div className="popover-section-title">Note Paper</div>
               <div className="paper-theme-row">
                 <button
                   type="button"
@@ -1065,7 +1387,7 @@ export const FloatingToolbar = memo(function FloatingToolbar({
                     blurAfterClick(e);
                   }}
                 >
-                  Atelier Light
+                  Light
                 </button>
                 <button
                   type="button"
@@ -1075,40 +1397,12 @@ export const FloatingToolbar = memo(function FloatingToolbar({
                     blurAfterClick(e);
                   }}
                 >
-                  Obsidian
+                  Dark
                 </button>
               </div>
             </div>
           )}
         </div>
-
-        <button
-          type="button"
-          className="dock-util-btn is-danger is-tooltip-right"
-          data-tooltip="Clear Canvas"
-          aria-label="Clear Canvas"
-          disabled={!hasContent}
-          onClick={(e) => {
-            onClear();
-            setOpenPopover(null);
-            blurAfterClick(e);
-          }}
-        >
-          <svg
-            className="dock-icon"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.8"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            aria-hidden="true"
-          >
-            <path d="M3 6h18" />
-            <path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2" />
-            <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
-          </svg>
-        </button>
       </div>
     </nav>
   );

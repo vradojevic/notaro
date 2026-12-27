@@ -54,12 +54,13 @@ describe('customizable keyboard shortcuts', () => {
     expect(matchesShortcut(ctrlShiftZ, 'Ctrl+Z')).toBe(false);
   });
 
-  it('prevents duplicate bindings by clearing conflicts and rejects reserved keys', () => {
-    const res = assignShortcut(DEFAULT_SHORTCUTS, 'tool.eraser', 'P');
+  it('swaps conflicting bindings automatically and rejects reserved keys', () => {
+    const res = assignShortcut(DEFAULT_SHORTCUTS, 'tool.eraser', 'S');
     expect(res.error).toBeNull();
-    expect(res.conflictClearedAction).toBe('tool.pen');
-    expect(res.shortcuts['tool.eraser']).toBe('P');
-    expect(res.shortcuts['tool.pen']).toBe('');
+    expect(res.swappedWithAction).toBe('tool.shape');
+    expect(res.swappedBinding).toBe('E');
+    expect(res.shortcuts['tool.eraser']).toBe('S');
+    expect(res.shortcuts['tool.shape']).toBe('E');
 
     const spaceRes = assignShortcut(DEFAULT_SHORTCUTS, 'tool.pan', 'Space');
     expect(spaceRes.error).not.toBeNull();

@@ -57,6 +57,7 @@ export const CanvasCursorOverlay = memo(
         tool === 'pen' ||
         tool === 'fountain' ||
         tool === 'highlighter' ||
+        tool === 'shape' ||
         tool === 'eraser';
 
       const showEraserRing = tool === 'eraser' && !eraserMatchCursor;

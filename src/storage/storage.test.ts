@@ -105,6 +105,8 @@ describe('note storage serialization, images, and CRUD', () => {
     expect(parsed?.background).toEqual({
       pattern: 'ruled-lines',
       theme: 'dark',
+      gridMode: 'dynamic',
+      gridSize: 24,
     });
     expect(parsed?.strokes).toHaveLength(2);
     expect(parsed?.strokes[1]?.tool).toBe('fountain');
@@ -136,8 +138,44 @@ describe('note storage serialization, images, and CRUD', () => {
 
     const parsed = parseNoteDocument(legacyJson);
     expect(parsed).not.toBeNull();
+    expect(parsed?.background).toEqual({
+      pattern: 'dot-grid',
+      theme: 'light',
+      gridMode: 'dynamic',
+      gridSize: 24,
+    });
     expect(parsed?.images).toEqual([]);
     expect(parsed?.strokes[0]?.simulatePressure).toBe(false);
+  });
+
+  it('round-trips static gridMode and clamps custom gridSize per note', () => {
+    const note = createEmptyNote('Graph Paper', {
+      pattern: 'square-grid',
+      theme: 'light',
+      gridMode: 'static',
+      gridSize: 48,
+    });
+
+    const parsed = parseNoteDocument(serializeNoteDocument(note));
+    expect(parsed?.background).toEqual({
+      pattern: 'square-grid',
+      theme: 'light',
+      gridMode: 'static',
+      gridSize: 48,
+    });
+
+    const clamped = parseNoteDocument(
+      JSON.stringify({
+        ...note,
+        background: {
+          pattern: 'square-grid',
+          theme: 'light',
+          gridMode: 'static',
+          gridSize: 999,
+        },
+      }),
+    );
+    expect(clamped?.background.gridSize).toBe(96);
   });
 
   it('rejects malformed JSON safely', () => {

@@ -1,12 +1,14 @@
 import type {
   CanvasBackground,
   CanvasImageData,
+  GridMode,
   ImageMimeType,
   InkTool,
   NoteBackground,
   PaperTheme,
   StrokeData,
 } from '../canvas/types.ts';
+import { DEFAULT_GRID_SIZE, GRID_SIZE_RANGE } from '../canvas/renderer.ts';
 import {
   DEFAULT_PEN_STYLE,
   HIGHLIGHTER_OPACITY,
@@ -17,6 +19,8 @@ import {
 export const DEFAULT_NOTE_BACKGROUND: NoteBackground = {
   pattern: 'dot-grid',
   theme: 'light',
+  gridMode: 'dynamic',
+  gridSize: DEFAULT_GRID_SIZE,
 };
 
 /**
@@ -106,19 +110,40 @@ function isValidTheme(value: unknown): value is PaperTheme {
   return value === 'light' || value === 'dark';
 }
 
+function isValidGridMode(value: unknown): value is GridMode {
+  return value === 'dynamic' || value === 'static';
+}
+
+function clampGridSize(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return DEFAULT_GRID_SIZE;
+  }
+  return Math.max(
+    GRID_SIZE_RANGE.min,
+    Math.min(GRID_SIZE_RANGE.max, Math.round(value)),
+  );
+}
+
 function isValidImageMime(value: unknown): value is ImageMimeType {
   return value === 'image/png' || value === 'image/jpeg' || value === 'image/webp';
 }
 
 function parseBackground(raw: unknown): NoteBackground {
   if (typeof raw === 'string' && isValidPattern(raw)) {
-    return { pattern: raw, theme: 'light' };
+    return {
+      pattern: raw,
+      theme: 'light',
+      gridMode: 'dynamic',
+      gridSize: DEFAULT_GRID_SIZE,
+    };
   }
   if (raw && typeof raw === 'object') {
     const obj = raw as Record<string, unknown>;
     return {
       pattern: isValidPattern(obj.pattern) ? obj.pattern : 'dot-grid',
       theme: isValidTheme(obj.theme) ? obj.theme : 'light',
+      gridMode: isValidGridMode(obj.gridMode) ? obj.gridMode : 'dynamic',
+      gridSize: clampGridSize(obj.gridSize),
     };
   }
   return { ...DEFAULT_NOTE_BACKGROUND };

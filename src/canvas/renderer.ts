@@ -1,10 +1,12 @@
-import { boundsIntersect, getViewportWorldBounds } from './camera.ts';
+import { boundsIntersect, getViewportWorldBounds, worldToScreen } from './camera.ts';
 import { getImageBounds, getSelectionHandleScreenPositions } from './lasso.ts';
+import { getDraftShapeHandleWorldPoints } from './shapes.ts';
 import { resolveInkDisplayColor } from './stroke.ts';
 import type {
   ActiveStrokePreview,
   BoundingBox,
   Camera,
+  DraftShape,
   NoteBackground,
   PaperTheme,
   Point2D,
@@ -38,9 +40,13 @@ const PAPER_PALETTES: Record<PaperTheme, PaperPalette> = {
   },
 };
 
-const BASE_GRID_SPACING = 24;
+export const DEFAULT_GRID_SIZE = 24;
+export const GRID_SIZE_RANGE = { min: 16, max: 96, step: 4 } as const;
+
 const MAJOR_GRID_INTERVAL = 5;
 const MIN_SCREEN_GRID_SPACING = 20;
+const STATIC_GRID_FADE_END_PX = 4;
+const STATIC_GRID_FADE_START_PX = 12;
 const DOT_TILE_SIZE = 256;
 const MAX_VECTOR_DOT_COUNT = 1200;
 const SELECTION_COLOR = '#C8552E';
@@ -95,6 +101,8 @@ export interface ActiveOverlayState {
   readonly movingStrokes: readonly RenderStroke[] | null;
   readonly movingImages: readonly RenderImage[] | null;
   readonly transformPreview: SelectionTransformPreview | null;
+  readonly draftShape?: DraftShape | null;
+  readonly draftShapeShowHandles?: boolean;
 }
 
 // Offscreen dot tile canvases cached per theme (used only on extreme zoom-out with >1200 dots)
@@ -191,6 +199,11 @@ export function resizeCanvasToPhysicalSize(
   return false;
 }
 
+export interface ResolvedGridMetrics {
+  readonly spacing: number;
+  readonly opacity: number;
+}
+
 function getAdaptiveSpacing(zoom: number, baseSpacing: number): number {
   let spacing = baseSpacing;
   while (spacing * zoom < MIN_SCREEN_GRID_SPACING) {
@@ -200,6 +213,49 @@ function getAdaptiveSpacing(zoom: number, baseSpacing: number): number {
     spacing /= 2;
   }
   return spacing;
+}
+
+/**
+ * Resolves the world-space grid spacing and optical opacity for the current zoom level.
+ * - `dynamic`: subdivides/merges automatically by powers of 2 so screen density stays balanced.
+ * - `static`: keeps a fixed world-space cell size (`gridSize`, clamped to 16..96px) like real
+ *   graph/lined paper so handwriting stays locked to the exact same squares/lines at any zoom.
+ *   Only fades out smoothly at extreme zoom-out (`screenSpacing < 12px`, hidden at `<= 4px`)
+ *   so the canvas never turns solid grey or renders thousands of sub-pixel lines.
+ */
+export function resolveGridSpacing(
+  zoom: number,
+  background: NoteBackground,
+): ResolvedGridMetrics {
+  const mode = background.gridMode ?? 'dynamic';
+  if (mode === 'static') {
+    const rawSize =
+      typeof background.gridSize === 'number' && Number.isFinite(background.gridSize)
+        ? background.gridSize
+        : DEFAULT_GRID_SIZE;
+    const spacing = Math.max(
+      GRID_SIZE_RANGE.min,
+      Math.min(GRID_SIZE_RANGE.max, rawSize),
+    );
+    const screenSpacing = spacing * zoom;
+    if (screenSpacing <= STATIC_GRID_FADE_END_PX) {
+      return { spacing, opacity: 0 };
+    }
+    if (screenSpacing < STATIC_GRID_FADE_START_PX) {
+      return {
+        spacing,
+        opacity:
+          (screenSpacing - STATIC_GRID_FADE_END_PX) /
+          (STATIC_GRID_FADE_START_PX - STATIC_GRID_FADE_END_PX),
+      };
+    }
+    return { spacing, opacity: 1 };
+  }
+
+  return {
+    spacing: getAdaptiveSpacing(zoom, DEFAULT_GRID_SIZE),
+    opacity: 1,
+  };
 }
 
 function setScreenTransform(
@@ -229,9 +285,17 @@ function renderDotGrid(
   metrics: CanvasMetrics,
   camera: Camera,
   viewportBounds: BoundingBox,
-  theme: PaperTheme,
+  background: NoteBackground,
 ): void {
-  const gridSpacing = getAdaptiveSpacing(camera.zoom, BASE_GRID_SPACING);
+  const { spacing: gridSpacing, opacity } = resolveGridSpacing(
+    camera.zoom,
+    background,
+  );
+  if (opacity <= 0) {
+    return;
+  }
+
+  const theme = background.theme;
   const startX = Math.floor(viewportBounds.minX / gridSpacing) * gridSpacing;
   const endX = Math.ceil(viewportBounds.maxX / gridSpacing) * gridSpacing;
   const startY = Math.floor(viewportBounds.minY / gridSpacing) * gridSpacing;
@@ -239,6 +303,8 @@ function renderDotGrid(
 
   const cols = Math.floor((endX - startX) / gridSpacing) + 1;
   const rows = Math.floor((endY - startY) / gridSpacing) + 1;
+
+  ctx.globalAlpha = opacity;
 
   // Render pure sub-pixel vector dots directly whenever dot count is reasonable
   if (cols * rows <= MAX_VECTOR_DOT_COUNT) {
@@ -256,6 +322,7 @@ function renderDotGrid(
       }
     }
     ctx.fill();
+    ctx.globalAlpha = 1;
     return;
   }
 
@@ -278,6 +345,7 @@ function renderDotGrid(
       viewportBounds.maxX - viewportBounds.minX,
       viewportBounds.maxY - viewportBounds.minY,
     );
+    ctx.globalAlpha = 1;
     return;
   }
 
@@ -295,6 +363,7 @@ function renderDotGrid(
       ctx.fillRect(sx, sy, size, size);
     }
   }
+  ctx.globalAlpha = 1;
 }
 
 function renderSquareGrid(
@@ -302,15 +371,24 @@ function renderSquareGrid(
   metrics: CanvasMetrics,
   camera: Camera,
   viewportBounds: BoundingBox,
-  theme: PaperTheme,
+  background: NoteBackground,
 ): void {
-  const gridSpacing = getAdaptiveSpacing(camera.zoom, BASE_GRID_SPACING);
+  const { spacing: gridSpacing, opacity } = resolveGridSpacing(
+    camera.zoom,
+    background,
+  );
+  if (opacity <= 0) {
+    return;
+  }
+
+  const theme = background.theme;
   const startIdxX = Math.floor(viewportBounds.minX / gridSpacing);
   const endIdxX = Math.ceil(viewportBounds.maxX / gridSpacing);
   const startIdxY = Math.floor(viewportBounds.minY / gridSpacing);
   const endIdxY = Math.ceil(viewportBounds.maxY / gridSpacing);
 
   setScreenTransform(ctx, metrics);
+  ctx.globalAlpha = opacity;
   ctx.lineWidth = 1;
 
   // Minor grid lines
@@ -346,6 +424,7 @@ function renderSquareGrid(
     ctx.lineTo(metrics.cssWidth, sy);
   }
   ctx.stroke();
+  ctx.globalAlpha = 1;
 }
 
 function renderRuledLines(
@@ -353,13 +432,22 @@ function renderRuledLines(
   metrics: CanvasMetrics,
   camera: Camera,
   viewportBounds: BoundingBox,
-  theme: PaperTheme,
+  background: NoteBackground,
 ): void {
-  const lineSpacing = getAdaptiveSpacing(camera.zoom, BASE_GRID_SPACING);
+  const { spacing: lineSpacing, opacity } = resolveGridSpacing(
+    camera.zoom,
+    background,
+  );
+  if (opacity <= 0) {
+    return;
+  }
+
+  const theme = background.theme;
   const startY = Math.floor(viewportBounds.minY / lineSpacing) * lineSpacing;
   const endY = Math.ceil(viewportBounds.maxY / lineSpacing) * lineSpacing;
 
   setScreenTransform(ctx, metrics);
+  ctx.globalAlpha = opacity;
   ctx.strokeStyle = PAPER_PALETTES[theme].ruledLine;
   ctx.lineWidth = 1;
   ctx.beginPath();
@@ -371,6 +459,7 @@ function renderRuledLines(
   }
 
   ctx.stroke();
+  ctx.globalAlpha = 1;
 }
 
 /**
@@ -509,13 +598,13 @@ export function renderBaseLayer(
     case 'blank':
       break;
     case 'dot-grid':
-      renderDotGrid(ctx, metrics, camera, viewportBounds, background.theme);
+      renderDotGrid(ctx, metrics, camera, viewportBounds, background);
       break;
     case 'square-grid':
-      renderSquareGrid(ctx, metrics, camera, viewportBounds, background.theme);
+      renderSquareGrid(ctx, metrics, camera, viewportBounds, background);
       break;
     case 'ruled-lines':
-      renderRuledLines(ctx, metrics, camera, viewportBounds, background.theme);
+      renderRuledLines(ctx, metrics, camera, viewportBounds, background);
       break;
   }
 
@@ -713,5 +802,112 @@ export function renderActiveLayer(
     }
 
     ctx.restore();
+  }
+
+  // 5. Paint-style editable draft shape & crisp vector handles
+  if (overlay.draftShape) {
+    const draft = overlay.draftShape;
+    const displayColor = resolveInkDisplayColor(draft.color, theme);
+
+    ctx.save();
+    setWorldTransform(ctx, metrics, camera);
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = displayColor;
+    ctx.lineWidth = Math.max(0.5, draft.size);
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+
+    if (draft.kind === 'line') {
+      ctx.moveTo(draft.startX, draft.startY);
+      ctx.lineTo(draft.endX, draft.endY);
+    } else if (draft.kind === 'rectangle') {
+      const minX = Math.min(draft.startX, draft.endX);
+      const minY = Math.min(draft.startY, draft.endY);
+      const w = Math.abs(draft.endX - draft.startX);
+      const h = Math.abs(draft.endY - draft.startY);
+      ctx.rect(minX, minY, w, h);
+    } else {
+      const cx = (draft.startX + draft.endX) * 0.5;
+      const cy = (draft.startY + draft.endY) * 0.5;
+      const rx = Math.max(0.5, Math.abs(draft.endX - draft.startX) * 0.5);
+      const ry = Math.max(0.5, Math.abs(draft.endY - draft.startY) * 0.5);
+      ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+    }
+    ctx.stroke();
+    ctx.restore();
+
+    // Subtle magnetic alignment indicator when a line locks to horizontal/vertical
+    if (draft.kind === 'line' && draft.snappedAxis) {
+      const s0 = worldToScreen({ x: draft.startX, y: draft.startY }, camera);
+      const s1 = worldToScreen({ x: draft.endX, y: draft.endY }, camera);
+      ctx.save();
+      setScreenTransform(ctx, metrics);
+      ctx.strokeStyle = 'rgba(200, 85, 46, 0.45)';
+      ctx.lineWidth = 1;
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      if (draft.snappedAxis === 'horizontal') {
+        const y = Math.round(s0.y) + 0.5;
+        ctx.moveTo(Math.min(s0.x, s1.x) - 24, y);
+        ctx.lineTo(Math.max(s0.x, s1.x) + 24, y);
+      } else {
+        const x = Math.round(s0.x) + 0.5;
+        ctx.moveTo(x, Math.min(s0.y, s1.y) - 24);
+        ctx.lineTo(x, Math.max(s0.y, s1.y) + 24);
+      }
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    if (overlay.draftShapeShowHandles) {
+      ctx.save();
+      setScreenTransform(ctx, metrics);
+
+      if (draft.kind !== 'line') {
+        const minX = Math.min(draft.startX, draft.endX);
+        const maxX = Math.max(draft.startX, draft.endX);
+        const minY = Math.min(draft.startY, draft.endY);
+        const maxY = Math.max(draft.startY, draft.endY);
+        const tl = worldToScreen({ x: minX, y: minY }, camera);
+        const br = worldToScreen({ x: maxX, y: maxY }, camera);
+        ctx.strokeStyle = SELECTION_COLOR;
+        ctx.lineWidth = 1.25;
+        ctx.setLineDash([5, 4]);
+        ctx.strokeRect(
+          Math.round(tl.x) + 0.5,
+          Math.round(tl.y) + 0.5,
+          Math.round(br.x - tl.x),
+          Math.round(br.y - tl.y),
+        );
+        ctx.setLineDash([]);
+      }
+
+      const handles = getDraftShapeHandleWorldPoints(draft);
+      const half = HANDLE_SIZE_PX / 2;
+      for (let i = 0; i < handles.length; i += 1) {
+        const h = handles[i]!;
+        const sp = worldToScreen({ x: h.x, y: h.y }, camera);
+        if (draft.kind === 'line') {
+          ctx.beginPath();
+          ctx.arc(sp.x, sp.y, 5.5, 0, Math.PI * 2);
+          ctx.fillStyle = '#ffffff';
+          ctx.fill();
+          ctx.strokeStyle = SELECTION_COLOR;
+          ctx.lineWidth = 2;
+          ctx.stroke();
+        } else {
+          const hx = Math.round(sp.x - half) + 0.5;
+          const hy = Math.round(sp.y - half) + 0.5;
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(hx, hy, HANDLE_SIZE_PX, HANDLE_SIZE_PX);
+          ctx.strokeStyle = SELECTION_COLOR;
+          ctx.lineWidth = 1.75;
+          ctx.strokeRect(hx, hy, HANDLE_SIZE_PX, HANDLE_SIZE_PX);
+        }
+      }
+
+      ctx.restore();
+    }
   }
 }

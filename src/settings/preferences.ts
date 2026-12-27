@@ -3,13 +3,15 @@ import {
   DEFAULT_ERASER_SIZE,
   ERASER_SIZE_RANGE,
 } from '../canvas/stroke.ts';
-import type { EraserMode } from '../canvas/types.ts';
+import type { EraserMode, PaperTheme } from '../canvas/types.ts';
 
 export interface AppPreferences {
   readonly penPressureEnabled: boolean;
   readonly eraserSize: number;
   readonly eraserMode: EraserMode;
   readonly eraserMatchCursor: boolean;
+  readonly syncAppThemeWithPaper: boolean;
+  readonly appTheme: PaperTheme;
 }
 
 export const DEFAULT_PREFERENCES: AppPreferences = {
@@ -17,6 +19,8 @@ export const DEFAULT_PREFERENCES: AppPreferences = {
   eraserSize: DEFAULT_ERASER_SIZE,
   eraserMode: DEFAULT_ERASER_MODE,
   eraserMatchCursor: true,
+  syncAppThemeWithPaper: true,
+  appTheme: 'light',
 };
 
 const PREFERENCES_STORAGE_KEY = 'notaro:preferences:v1';
@@ -40,6 +44,12 @@ function normalizeEraserMode(value: unknown): EraserMode {
   return value === 'area' || value === 'stroke'
     ? value
     : DEFAULT_PREFERENCES.eraserMode;
+}
+
+function normalizePaperTheme(value: unknown): PaperTheme {
+  return value === 'dark' || value === 'light'
+    ? value
+    : DEFAULT_PREFERENCES.appTheme;
 }
 
 export function loadPreferences(
@@ -72,6 +82,11 @@ export function loadPreferences(
         typeof obj.eraserMatchCursor === 'boolean'
           ? obj.eraserMatchCursor
           : DEFAULT_PREFERENCES.eraserMatchCursor,
+      syncAppThemeWithPaper:
+        typeof obj.syncAppThemeWithPaper === 'boolean'
+          ? obj.syncAppThemeWithPaper
+          : DEFAULT_PREFERENCES.syncAppThemeWithPaper,
+      appTheme: normalizePaperTheme(obj.appTheme),
     };
   } catch {
     return { ...DEFAULT_PREFERENCES };

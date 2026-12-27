@@ -33,10 +33,12 @@ describe('app preferences storage', () => {
       eraserSize: 64,
       eraserMode: 'stroke',
       eraserMatchCursor: true,
+      syncAppThemeWithPaper: true,
+      appTheme: 'light',
     });
   });
 
-  it('persists and reloads penPressureEnabled, eraserSize, eraserMode, and eraserMatchCursor across restarts', () => {
+  it('persists and reloads preferences including syncAppThemeWithPaper and appTheme', () => {
     const store = createMemoryStorage();
     savePreferences(
       {
@@ -44,6 +46,8 @@ describe('app preferences storage', () => {
         eraserSize: 24,
         eraserMode: 'area',
         eraserMatchCursor: false,
+        syncAppThemeWithPaper: false,
+        appTheme: 'dark',
       },
       store,
     );
@@ -52,6 +56,8 @@ describe('app preferences storage', () => {
       eraserSize: 24,
       eraserMode: 'area',
       eraserMatchCursor: false,
+      syncAppThemeWithPaper: false,
+      appTheme: 'dark',
     });
 
     savePreferences(
@@ -60,6 +66,8 @@ describe('app preferences storage', () => {
         eraserSize: 24,
         eraserMode: 'stroke',
         eraserMatchCursor: true,
+        syncAppThemeWithPaper: true,
+        appTheme: 'light',
       },
       store,
     );
@@ -68,6 +76,8 @@ describe('app preferences storage', () => {
       eraserSize: 24,
       eraserMode: 'stroke',
       eraserMatchCursor: true,
+      syncAppThemeWithPaper: true,
+      appTheme: 'light',
     });
   });
 });

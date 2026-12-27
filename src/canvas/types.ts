@@ -28,12 +28,15 @@ export type PointerEventSource = 'raw' | 'move' | 'idle';
 
 export type InkTool = 'pen' | 'fountain' | 'highlighter';
 
+export type ShapeKind = 'line' | 'rectangle' | 'ellipse';
+
 export type EraserMode = 'stroke' | 'area';
 
 export type ToolMode =
   | 'pen'
   | 'fountain'
   | 'highlighter'
+  | 'shape'
   | 'eraser'
   | 'lasso'
   | 'pan';
@@ -46,9 +49,13 @@ export type CanvasBackground =
 
 export type PaperTheme = 'light' | 'dark';
 
+export type GridMode = 'dynamic' | 'static';
+
 export interface NoteBackground {
   readonly pattern: CanvasBackground;
   readonly theme: PaperTheme;
+  readonly gridMode?: GridMode;
+  readonly gridSize?: number;
 }
 
 export interface StrokeStyle {
@@ -136,6 +143,40 @@ export interface SelectionSummary {
   readonly imageCount: number;
   /** Screen-space bounding box of the active selection for positioning the floating action bar */
   readonly screenBounds: BoundingBox | null;
+}
+
+export type DraftShapeHandle =
+  | 'line-start'
+  | 'line-end'
+  | 'nw'
+  | 'n'
+  | 'ne'
+  | 'e'
+  | 'se'
+  | 's'
+  | 'sw'
+  | 'w'
+  | 'move';
+
+/**
+ * Editable Paint-style draft shape in world coordinates before the user finalizes it.
+ * - For `line`, `(startX, startY)` and `(endX, endY)` are the two endpoints.
+ * - For `rectangle` and `ellipse`, they define opposite corners of the bounding box.
+ */
+export interface DraftShape {
+  readonly kind: ShapeKind;
+  readonly startX: number;
+  readonly startY: number;
+  readonly endX: number;
+  readonly endY: number;
+  readonly color: string;
+  readonly size: number;
+  readonly snappedAxis?: 'horizontal' | 'vertical' | null;
+}
+
+export interface DraftShapeSummary {
+  readonly kind: ShapeKind;
+  readonly screenBounds: BoundingBox;
 }
 
 export interface HistoryStatus {

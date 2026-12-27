@@ -16,10 +16,12 @@ interface SettingsModalProps {
   initialTab?: PreferencesTab;
   shortcuts: ShortcutMap;
   penPressureEnabled: boolean;
-  theme: PaperTheme;
+  syncAppThemeWithPaper: boolean;
+  appTheme: PaperTheme;
   storageLocation: string;
   onTogglePenPressure: (enabled: boolean) => void;
-  onChangeTheme: (theme: PaperTheme) => void;
+  onToggleSyncAppThemeWithPaper: (enabled: boolean) => void;
+  onChangeAppTheme: (theme: PaperTheme) => void;
   onChangeShortcuts: (next: ShortcutMap) => void;
   onClose: () => void;
 }
@@ -50,10 +52,12 @@ export const SettingsModal = memo(function SettingsModal({
   initialTab = 'inking',
   shortcuts,
   penPressureEnabled,
-  theme,
+  syncAppThemeWithPaper,
+  appTheme,
   storageLocation,
   onTogglePenPressure,
-  onChangeTheme,
+  onToggleSyncAppThemeWithPaper,
+  onChangeAppTheme,
   onChangeShortcuts,
   onClose,
 }: SettingsModalProps) {
@@ -103,11 +107,13 @@ export const SettingsModal = memo(function SettingsModal({
         onChangeShortcuts(result.shortcuts);
         setRecordingId(null);
 
-        if (result.conflictClearedAction) {
-          const prevLabel = getActionLabel(result.conflictClearedAction);
+        if (result.swappedWithAction) {
+          const otherLabel = getActionLabel(result.swappedWithAction);
           setNotice({
             kind: 'warning',
-            text: `"${binding}" was reassigned from ${prevLabel} (${prevLabel} is now unassigned).`,
+            text: result.swappedBinding
+              ? `"${binding}" was swapped with ${otherLabel} (${otherLabel} is now "${result.swappedBinding}").`
+              : `"${binding}" was reassigned from ${otherLabel} (${otherLabel} is now unassigned).`,
           });
         } else {
           setNotice(null);
@@ -356,11 +362,40 @@ export const SettingsModal = memo(function SettingsModal({
 
             {activeTab === 'appearance' && (
               <div className="prefs-section-stack">
-                <div className="theme-mockup-grid">
+                <div className="prefs-card">
+                  <div className="popover-toggle-row">
+                    <div className="prefs-card-copy">
+                      <span className="prefs-card-title">
+                        Match app theme to paper color
+                      </span>
+                      <span className="settings-pref-hint">
+                        Automatically switches the app interface between Light
+                        and Dark based on the active note&apos;s paper.
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={syncAppThemeWithPaper}
+                      aria-label="Match app theme to paper color"
+                      className={`toggle-switch${syncAppThemeWithPaper ? ' is-on' : ''}`}
+                      onClick={() =>
+                        onToggleSyncAppThemeWithPaper(!syncAppThemeWithPaper)
+                      }
+                    >
+                      <span className="toggle-switch-thumb" />
+                    </button>
+                  </div>
+                </div>
+
+                <div
+                  className={`theme-mockup-grid${syncAppThemeWithPaper ? ' is-disabled' : ''}`}
+                >
                   <button
                     type="button"
-                    className={`theme-mockup-card${theme === 'light' ? ' is-active' : ''}`}
-                    onClick={() => onChangeTheme('light')}
+                    disabled={syncAppThemeWithPaper}
+                    className={`theme-mockup-card${appTheme === 'light' ? ' is-active' : ''}`}
+                    onClick={() => onChangeAppTheme('light')}
                   >
                     <div className="theme-mockup-preview is-light" aria-hidden="true">
                       <div className="mockup-topbar" />
@@ -372,17 +407,18 @@ export const SettingsModal = memo(function SettingsModal({
                       </div>
                     </div>
                     <div className="theme-mockup-meta">
-                      <span className="prefs-card-title">Atelier Light</span>
+                      <span className="prefs-card-title">Light</span>
                       <span className="settings-pref-hint">
-                        Warm limestone chrome &amp; archival cotton paper
+                        Light app interface theme
                       </span>
                     </div>
                   </button>
 
                   <button
                     type="button"
-                    className={`theme-mockup-card${theme === 'dark' ? ' is-active' : ''}`}
-                    onClick={() => onChangeTheme('dark')}
+                    disabled={syncAppThemeWithPaper}
+                    className={`theme-mockup-card${appTheme === 'dark' ? ' is-active' : ''}`}
+                    onClick={() => onChangeAppTheme('dark')}
                   >
                     <div className="theme-mockup-preview is-dark" aria-hidden="true">
                       <div className="mockup-topbar" />
@@ -394,19 +430,21 @@ export const SettingsModal = memo(function SettingsModal({
                       </div>
                     </div>
                     <div className="theme-mockup-meta">
-                      <span className="prefs-card-title">Studio Obsidian</span>
+                      <span className="prefs-card-title">Dark</span>
                       <span className="settings-pref-hint">
-                        Matte graphite chrome &amp; deep obsidian paper
+                        Dark app interface theme
                       </span>
                     </div>
                   </button>
                 </div>
 
                 <div className="prefs-info-card">
-                  <span className="prefs-card-title">Adaptive Sumi Ink</span>
+                  <span className="prefs-card-title">Per-Note Paper &amp; Adaptive Ink</span>
                   <span className="settings-pref-hint">
-                    Default dark ink automatically renders as warm off-white on
-                    Studio Obsidian paper without altering saved note files.
+                    Each note keeps its own Light or Dark paper (set in Paper
+                    Style). Black ink displays as white on Dark paper, and white
+                    ink displays as black on Light paper, without altering saved
+                    note files.
                   </span>
                 </div>
               </div>

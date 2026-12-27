@@ -1,5 +1,5 @@
 import { memo, useEffect, useState, type MouseEvent } from 'react';
-import type { HistoryStatus, PaperTheme } from '../canvas/types.ts';
+import type { HistoryStatus } from '../canvas/types.ts';
 import type { ShortcutMap } from '../settings/shortcuts.ts';
 import type { SaveStatus } from './NotesSidebar.tsx';
 
@@ -9,7 +9,6 @@ interface TopCommandBarProps {
   saveStatus: SaveStatus;
   history: HistoryStatus;
   zoomPercent: number;
-  theme: PaperTheme;
   shortcuts: ShortcutMap;
   onToggleSidebar: () => void;
   onRenameActiveNote: (nextTitle: string) => void;
@@ -18,7 +17,6 @@ interface TopCommandBarProps {
   onZoomIn: () => void;
   onZoomOut: () => void;
   onResetView: () => void;
-  onToggleTheme: () => void;
   onOpenSettings: () => void;
 }
 
@@ -32,7 +30,6 @@ export const TopCommandBar = memo(function TopCommandBar({
   saveStatus,
   history,
   zoomPercent,
-  theme,
   shortcuts,
   onToggleSidebar,
   onRenameActiveNote,
@@ -41,7 +38,6 @@ export const TopCommandBar = memo(function TopCommandBar({
   onZoomIn,
   onZoomOut,
   onResetView,
-  onToggleTheme,
   onOpenSettings,
 }: TopCommandBarProps) {
   const [titleDraft, setTitleDraft] = useState(noteTitle);
@@ -64,7 +60,29 @@ export const TopCommandBar = memo(function TopCommandBar({
       {/* Left cluster: Brand, Library toggle, Breadcrumb & Inline Title, Save Pill */}
       <div className="topbar-left">
         <div className="brand-emblem" aria-hidden="true">
-          N
+          <svg
+            xmlns="http://www.w3.org/2000/svg"
+            viewBox="0 0 512 512"
+            width="24"
+            height="24"
+            fill="none"
+          >
+            <rect x="8" y="8" width="496" height="496" rx="116" fill="#12161F" />
+            <path
+              d="M 182 98 L 188 98 L 324 302 L 324 110 Q 324 98 336 98 L 372 98 Q 384 98 384 110 L 384 402 Q 384 414 372 414 L 336 414 Q 324 414 317.8 404.6 L 182 201 Z"
+              fill="#2563EB"
+            />
+            <path
+              d="M 140 98 L 188 98 L 188 224 C 188 242 182 252 180 264 L 136 264 C 134 252 128 242 128 224 L 128 110 Q 128 98 140 98 Z"
+              fill="#FFFFFF"
+            />
+            <path
+              d="M 136 280 L 180 280 C 183 298 193 314 200 328 C 188 354 176 382 167 412 Q 166.5 414 164.5 414 L 151.5 414 Q 149.5 414 149 412 C 140 382 128 354 116 328 C 123 314 133 298 136 280 Z"
+              fill="#FFFFFF"
+            />
+            <rect x="154" y="346" width="8" height="69" fill="#12161F" />
+            <circle cx="158" cy="338" r="13" fill="#2563EB" />
+          </svg>
         </div>
 
         <button
@@ -293,57 +311,6 @@ export const TopCommandBar = memo(function TopCommandBar({
         </button>
 
         <span className="topbar-sep" aria-hidden="true" />
-
-        <button
-          type="button"
-          className="topbar-icon-btn"
-          title={
-            theme === 'light'
-              ? 'Switch to Studio Obsidian (Dark)'
-              : 'Switch to Atelier Light'
-          }
-          aria-label="Toggle Light and Dark theme"
-          onClick={(e) => {
-            onToggleTheme();
-            blurAfterClick(e);
-          }}
-        >
-          {theme === 'light' ? (
-            <svg
-              className="topbar-icon"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.85"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
-            >
-              <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
-            </svg>
-          ) : (
-            <svg
-              className="topbar-icon"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.85"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
-            >
-              <circle cx="12" cy="12" r="4" />
-              <path d="M12 2v2" />
-              <path d="M12 20v2" />
-              <path d="m4.93 4.93 1.41 1.41" />
-              <path d="m17.66 17.66 1.41 1.41" />
-              <path d="M2 12h2" />
-              <path d="M20 12h2" />
-              <path d="m6.34 17.66-1.41 1.41" />
-              <path d="m19.07 4.93-1.41 1.41" />
-            </svg>
-          )}
-        </button>
 
         <button
           type="button"

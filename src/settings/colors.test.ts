@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   MAX_RECENT_COLORS,
+  hexToHsv,
+  hsvToHex,
   loadRecentColors,
   normalizeHexColor,
   pushRecentColor,
@@ -57,5 +59,15 @@ describe('color palette normalization and recent colors storage', () => {
     const store = createMemoryStorage();
     saveRecentColors(['#7c3aed', '#0d9488'], store);
     expect(loadRecentColors(store)).toEqual(['#7c3aed', '#0d9488']);
+  });
+
+  it('converts hex to HSV and back accurately for primaries and neutrals', () => {
+    const samples = ['#ff0000', '#00ff00', '#0000ff', '#2563eb', '#c8552e', '#000000', '#ffffff'];
+    for (const hex of samples) {
+      const hsv = hexToHsv(hex);
+      expect(hsvToHex(hsv.h, hsv.s, hsv.v)).toBe(hex);
+    }
+    expect(hexToHsv('#000000')).toEqual({ h: 0, s: 0, v: 0 });
+    expect(hexToHsv('#ffffff')).toEqual({ h: 0, s: 0, v: 1 });
   });
 });

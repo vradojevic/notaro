@@ -53,6 +53,16 @@ import {
   type CanvasMetrics,
 } from './renderer.ts';
 import {
+  applyDraftShapeHandleDrag,
+  buildDraftShapeStrokeData,
+  constrainShapeEnd,
+  getDraftShapeHandleCursor,
+  getDraftShapeScreenBounds,
+  hitTestDraftShape,
+  isDraftShapeMeaningful,
+  normalizeDraftShape,
+} from './shapes.ts';
+import {
   buildStrokeCenterPath2D,
   buildStrokePath2D,
   clampPressure,
@@ -75,6 +85,9 @@ import type {
   Camera,
   CanvasImageData,
   DebugTelemetry,
+  DraftShape,
+  DraftShapeHandle,
+  DraftShapeSummary,
   EraserMode,
   HistoryStatus,
   InkTool,
@@ -87,6 +100,7 @@ import type {
   ResizeHandle,
   SelectionSummary,
   SelectionTransformPreview,
+  ShapeKind,
   StrokeData,
   StrokePoint,
   StrokeStyle,
@@ -113,6 +127,8 @@ export interface CanvasViewportHandle {
   duplicateSelection: () => void;
   deleteSelection: () => void;
   clearSelection: () => void;
+  commitDraftShape: () => void;
+  cancelDraftShape: () => void;
   undo: () => void;
   redo: () => void;
   clear: () => void;
@@ -122,6 +138,7 @@ export interface CanvasViewportHandle {
 
 interface CanvasViewportProps {
   tool: ToolMode;
+  shapeKind: ShapeKind;
   inkColor: string;
   inkSize: number;
   penPressureEnabled: boolean;
@@ -136,6 +153,7 @@ interface CanvasViewportProps {
   onTelemetryChange: (telemetry: DebugTelemetry) => void;
   onHistoryChange: (status: HistoryStatus) => void;
   onSelectionChange: (selection: SelectionSummary) => void;
+  onDraftShapeChange: (draft: DraftShapeSummary | null) => void;
   onDocumentChange: (snapshot: CanvasDocumentSnapshot) => void;
 }
 
@@ -146,7 +164,10 @@ type InteractionMode =
   | 'panning'
   | 'lasso-drawing'
   | 'selection-moving'
-  | 'selection-resizing';
+  | 'selection-resizing'
+  | 'shape-drawing'
+  | 'shape-moving'
+  | 'shape-resizing';
 
 let fallbackItemCounter = 0;
 
@@ -211,6 +232,7 @@ const CanvasViewportInner = forwardRef<
 >(function CanvasViewport(
   {
     tool,
+    shapeKind,
     inkColor,
     inkSize,
     penPressureEnabled,
@@ -225,6 +247,7 @@ const CanvasViewportInner = forwardRef<
     onTelemetryChange,
     onHistoryChange,
     onSelectionChange,
+    onDraftShapeChange,
     onDocumentChange,
   },
   ref,
@@ -240,6 +263,8 @@ const CanvasViewportInner = forwardRef<
   // Latest props stored in refs so native listeners stay bound once with zero churn
   const toolRef = useRef<ToolMode>(tool);
   toolRef.current = tool;
+  const shapeKindRef = useRef<ShapeKind>(shapeKind);
+  shapeKindRef.current = shapeKind;
   const inkColorRef = useRef<string>(inkColor);
   inkColorRef.current = inkColor;
   const inkSizeRef = useRef<number>(inkSize);
@@ -269,6 +294,8 @@ const CanvasViewportInner = forwardRef<
   onHistoryChangeRef.current = onHistoryChange;
   const onSelectionChangeRef = useRef(onSelectionChange);
   onSelectionChangeRef.current = onSelectionChange;
+  const onDraftShapeChangeRef = useRef(onDraftShapeChange);
+  onDraftShapeChangeRef.current = onDraftShapeChange;
   const onDocumentChangeRef = useRef(onDocumentChange);
   onDocumentChangeRef.current = onDocumentChange;
 
@@ -325,11 +352,18 @@ const CanvasViewportInner = forwardRef<
   const activeResizeHandleRef = useRef<ResizeHandle | null>(null);
   const selectionTransformRef = useRef<SelectionTransformPreview | null>(null);
 
+  // Paint-style draft shape refs
+  const draftShapeRef = useRef<DraftShape | null>(null);
+  const draftShapeOriginRef = useRef<DraftShape | null>(null);
+  const draftShapeDragOriginWorldRef = useRef<Point2D>({ x: 0, y: 0 });
+  const activeDraftHandleRef = useRef<DraftShapeHandle | null>(null);
+
   // Dirty flags & rAF scheduling
   const baseDirtyRef = useRef<boolean>(true);
   const activeDirtyRef = useRef<boolean>(false);
   const telemetryDirtyRef = useRef<boolean>(false);
   const selectionUiDirtyRef = useRef<boolean>(false);
+  const draftShapeUiDirtyRef = useRef<boolean>(false);
   const rafIdRef = useRef<number | null>(null);
   const zoomSettleTimerRef = useRef<number | null>(null);
 
@@ -358,6 +392,8 @@ const CanvasViewportInner = forwardRef<
   const deleteSelectionRef = useRef<() => void>(() => {});
   const recolorSelectionRef = useRef<(color: string) => void>(() => {});
   const clearSelectionRef = useRef<() => void>(() => {});
+  const commitDraftShapeRef = useRef<() => void>(() => {});
+  const cancelDraftShapeRef = useRef<() => void>(() => {});
 
   const updateTelemetryRefValues = (patch: Partial<DebugTelemetry>) => {
     const prev = telemetryRef.current;
@@ -386,16 +422,23 @@ const CanvasViewportInner = forwardRef<
     scheduleFrameRef.current();
   };
 
-  // Repaint base layer whenever background pattern or paper theme changes
+  // Repaint base layer whenever background pattern, theme, or grid scale changes
   useEffect(() => {
     baseDirtyRef.current = true;
     scheduleFrameRef.current();
-  }, [background.pattern, background.theme]);
+  }, [
+    background.pattern,
+    background.theme,
+    background.gridMode,
+    background.gridSize,
+  ]);
 
-  // Clear selection hover cursor when switching away from lasso
+  // Clear selection when leaving lasso, and auto-commit draft shape when leaving shape tool
   useEffect(() => {
-    if (tool !== 'lasso') {
+    if (tool !== 'lasso' && tool !== 'shape') {
       setSelectionHoverCursor(null);
+    }
+    if (tool !== 'lasso') {
       if (
         selectedStrokeIdsRef.current.size > 0 ||
         selectedImageIdsRef.current.size > 0
@@ -403,7 +446,32 @@ const CanvasViewportInner = forwardRef<
         clearSelectionRef.current();
       }
     }
+    if (tool !== 'shape') {
+      if (draftShapeRef.current) {
+        commitDraftShapeRef.current();
+      }
+    }
   }, [tool]);
+
+  // Live-update active draft shape color & thickness from bottom toolbar before committing
+  useEffect(() => {
+    if (tool !== 'shape' || !draftShapeRef.current) {
+      return;
+    }
+    if (
+      draftShapeRef.current.color !== inkColor ||
+      draftShapeRef.current.size !== inkSize
+    ) {
+      draftShapeRef.current = {
+        ...draftShapeRef.current,
+        color: inkColor,
+        size: inkSize,
+      };
+      activeDirtyRef.current = true;
+      draftShapeUiDirtyRef.current = true;
+      scheduleFrameRef.current();
+    }
+  }, [tool, inkColor, inkSize]);
 
   useImperativeHandle(
     ref,
@@ -419,6 +487,9 @@ const CanvasViewportInner = forwardRef<
         selectedStrokeIdsRef.current = new Set();
         selectedImageIdsRef.current = new Set();
         selectionTransformRef.current = null;
+        draftShapeRef.current = null;
+        draftShapeOriginRef.current = null;
+        activeDraftHandleRef.current = null;
         interactionModeRef.current = 'idle';
         activePointerIdRef.current = null;
         historyRef.current.reset();
@@ -430,6 +501,7 @@ const CanvasViewportInner = forwardRef<
         }
         onHistoryChangeRef.current(historyRef.current.getStatus());
         onSelectionChangeRef.current(EMPTY_SELECTION_SUMMARY);
+        onDraftShapeChangeRef.current(null);
         updateTelemetryRefValues({
           strokeCount: strokesRef.current.length,
           zoomPercent: Math.round(DEFAULT_CAMERA.zoom * 100),
@@ -473,6 +545,12 @@ const CanvasViewportInner = forwardRef<
       },
       clearSelection() {
         clearSelectionRef.current();
+      },
+      commitDraftShape() {
+        commitDraftShapeRef.current();
+      },
+      cancelDraftShape() {
+        cancelDraftShapeRef.current();
       },
       undo() {
         performUndoRef.current();
@@ -690,6 +768,43 @@ const CanvasViewportInner = forwardRef<
               )
             : null;
 
+        const computeDraftShapeSummary = (): DraftShapeSummary | null => {
+          const draft = draftShapeRef.current;
+          if (!draft) {
+            return null;
+          }
+          // Hide floating Done/Cancel bar while actively dragging or resizing the shape
+          if (
+            interactionModeRef.current === 'shape-drawing' ||
+            interactionModeRef.current === 'shape-moving' ||
+            interactionModeRef.current === 'shape-resizing'
+          ) {
+            return null;
+          }
+          const localBounds = getDraftShapeScreenBounds(draft, camera);
+          return {
+            kind: draft.kind,
+            screenBounds: {
+              minX: localBounds.minX + containerRectRef.current.left,
+              minY: localBounds.minY + containerRectRef.current.top,
+              maxX: localBounds.maxX + containerRectRef.current.left,
+              maxY: localBounds.maxY + containerRectRef.current.top,
+            },
+          };
+        };
+
+        const isEditingDraftShape =
+          interactionModeRef.current === 'shape-drawing' ||
+          interactionModeRef.current === 'shape-moving' ||
+          interactionModeRef.current === 'shape-resizing';
+
+        const visibleDraftShape =
+          draftShapeRef.current &&
+          (interactionModeRef.current !== 'shape-drawing' ||
+            isDraftShapeMeaningful(draftShapeRef.current, camera.zoom))
+            ? draftShapeRef.current
+            : null;
+
         const overlay: ActiveOverlayState = {
           activeStroke,
           lassoPolygon,
@@ -699,10 +814,15 @@ const CanvasViewportInner = forwardRef<
           transformPreview: isTransformingSelection
             ? selectionTransformRef.current
             : null,
+          draftShape: visibleDraftShape,
+          draftShapeShowHandles: Boolean(
+            visibleDraftShape &&
+              interactionModeRef.current !== 'shape-drawing',
+          ),
         };
 
         activeLayerHasContentRef.current = Boolean(
-          activeStroke || lassoPolygon || selectionBounds,
+          activeStroke || lassoPolygon || selectionBounds || visibleDraftShape,
         );
 
         renderActiveLayer(
@@ -712,6 +832,40 @@ const CanvasViewportInner = forwardRef<
           overlay,
           backgroundRef.current.theme,
         );
+
+        if (isEditingDraftShape) {
+          // Ensure floating pill stays hidden while dragging
+          draftShapeUiDirtyRef.current = true;
+        }
+
+        if (draftShapeUiDirtyRef.current) {
+          draftShapeUiDirtyRef.current = false;
+          onDraftShapeChangeRef.current(computeDraftShapeSummary());
+        }
+      }
+
+      if (draftShapeUiDirtyRef.current) {
+        draftShapeUiDirtyRef.current = false;
+        const draft = draftShapeRef.current;
+        if (
+          !draft ||
+          interactionModeRef.current === 'shape-drawing' ||
+          interactionModeRef.current === 'shape-moving' ||
+          interactionModeRef.current === 'shape-resizing'
+        ) {
+          onDraftShapeChangeRef.current(null);
+        } else {
+          const localBounds = getDraftShapeScreenBounds(draft, camera);
+          onDraftShapeChangeRef.current({
+            kind: draft.kind,
+            screenBounds: {
+              minX: localBounds.minX + containerRectRef.current.left,
+              minY: localBounds.minY + containerRectRef.current.top,
+              maxX: localBounds.maxX + containerRectRef.current.left,
+              maxY: localBounds.maxY + containerRectRef.current.top,
+            },
+          });
+        }
       }
 
       if (selectionUiDirtyRef.current) {
@@ -904,8 +1058,52 @@ const CanvasViewportInner = forwardRef<
       scheduleFrame();
     };
 
+    commitDraftShapeRef.current = () => {
+      const draft = draftShapeRef.current;
+      if (!draft) {
+        return;
+      }
+      draftShapeRef.current = null;
+      draftShapeOriginRef.current = null;
+      activeDraftHandleRef.current = null;
+      setSelectionHoverCursor(null);
+
+      if (isDraftShapeMeaningful(draft, cameraRef.current.zoom)) {
+        const strokeData = buildDraftShapeStrokeData(
+          draft,
+          createItemId('shape'),
+        );
+        const renderStroke = hydrateRenderStroke(strokeData);
+        strokesRef.current.push(renderStroke);
+        historyRef.current.push({ type: 'add-stroke', stroke: renderStroke });
+        baseDirtyRef.current = true;
+        emitDocumentChanged();
+      }
+
+      activeDirtyRef.current = true;
+      draftShapeUiDirtyRef.current = true;
+      scheduleFrame();
+    };
+
+    cancelDraftShapeRef.current = () => {
+      if (!draftShapeRef.current) {
+        return;
+      }
+      draftShapeRef.current = null;
+      draftShapeOriginRef.current = null;
+      activeDraftHandleRef.current = null;
+      setSelectionHoverCursor(null);
+      activeDirtyRef.current = true;
+      draftShapeUiDirtyRef.current = true;
+      scheduleFrame();
+    };
+
     performUndoRef.current = () => {
       if (interactionModeRef.current !== 'idle') {
+        return;
+      }
+      if (draftShapeRef.current) {
+        cancelDraftShapeRef.current();
         return;
       }
       if (
@@ -1328,6 +1526,38 @@ const CanvasViewportInner = forwardRef<
         return;
       }
 
+      if (
+        mode === 'shape-drawing' ||
+        mode === 'shape-moving' ||
+        mode === 'shape-resizing'
+      ) {
+        const draft = draftShapeRef.current;
+        draftShapeOriginRef.current = null;
+        activeDraftHandleRef.current = null;
+
+        if (!draft || isCancel) {
+          if (mode === 'shape-drawing') {
+            draftShapeRef.current = null;
+          }
+        } else if (
+          mode === 'shape-drawing' &&
+          !isDraftShapeMeaningful(draft, cameraRef.current.zoom)
+        ) {
+          // Discard accidental microscopic tap without leaving a stray shape
+          draftShapeRef.current = null;
+        } else {
+          draftShapeRef.current = normalizeDraftShape({
+            ...draft,
+            snappedAxis: null,
+          });
+        }
+
+        activeDirtyRef.current = true;
+        draftShapeUiDirtyRef.current = true;
+        scheduleFrame();
+        return;
+      }
+
       if (mode === 'selection-moving' || mode === 'selection-resizing') {
         commitSelectionTransform();
         return;
@@ -1536,6 +1766,56 @@ const CanvasViewportInner = forwardRef<
         return;
       }
 
+      if (toolRef.current === 'shape') {
+        const world = screenToWorld(local, cameraRef.current);
+        const existingDraft = draftShapeRef.current;
+
+        if (existingDraft) {
+          const hit = hitTestDraftShape(
+            world,
+            existingDraft,
+            cameraRef.current.zoom,
+          );
+          if (hit) {
+            activePointerIdRef.current = event.pointerId;
+            activePointerTypeRef.current = pointerType;
+            draftShapeOriginRef.current = existingDraft;
+            draftShapeDragOriginWorldRef.current = world;
+            activeDraftHandleRef.current = hit;
+            interactionModeRef.current =
+              hit === 'move' ? 'shape-moving' : 'shape-resizing';
+            activeDirtyRef.current = true;
+            draftShapeUiDirtyRef.current = true;
+            scheduleFrame();
+            return;
+          }
+
+          // MS Paint-style flow: tapping outside finalizes the previous shape,
+          // and immediately dragging starts drawing the next shape in one gesture.
+          // Tiny accidental taps are discarded on pointerup by isDraftShapeMeaningful.
+          commitDraftShapeRef.current();
+        }
+
+        // Start drawing a brand-new draft shape
+        activePointerIdRef.current = event.pointerId;
+        activePointerTypeRef.current = pointerType;
+        interactionModeRef.current = 'shape-drawing';
+        draftShapeRef.current = {
+          kind: shapeKindRef.current,
+          startX: world.x,
+          startY: world.y,
+          endX: world.x,
+          endY: world.y,
+          color: inkColorRef.current,
+          size: inkSizeRef.current,
+          snappedAxis: null,
+        };
+        activeDirtyRef.current = true;
+        draftShapeUiDirtyRef.current = true;
+        scheduleFrame();
+        return;
+      }
+
       if (toolRef.current === 'lasso') {
         activePointerIdRef.current = event.pointerId;
         activePointerTypeRef.current = pointerType;
@@ -1696,6 +1976,58 @@ const CanvasViewportInner = forwardRef<
         ) {
           selectionUiDirtyRef.current = true;
         }
+        if (draftShapeRef.current) {
+          draftShapeUiDirtyRef.current = true;
+        }
+        scheduleFrame();
+        return;
+      }
+
+      if (
+        mode === 'shape-drawing' &&
+        event.pointerId === activePointerIdRef.current &&
+        draftShapeRef.current
+      ) {
+        const world = screenToWorld(getLocalPoint(event), cameraRef.current);
+        const curr = draftShapeRef.current;
+        const constrained = constrainShapeEnd(
+          curr.kind,
+          { x: curr.startX, y: curr.startY },
+          world,
+          cameraRef.current.zoom,
+          event.shiftKey,
+        );
+        draftShapeRef.current = {
+          ...curr,
+          endX: constrained.x,
+          endY: constrained.y,
+          snappedAxis: constrained.snappedAxis,
+        };
+        activeDirtyRef.current = true;
+        scheduleFrame();
+        return;
+      }
+
+      if (
+        (mode === 'shape-moving' || mode === 'shape-resizing') &&
+        event.pointerId === activePointerIdRef.current &&
+        draftShapeOriginRef.current &&
+        activeDraftHandleRef.current
+      ) {
+        const world = screenToWorld(getLocalPoint(event), cameraRef.current);
+        const deltaWorld = {
+          x: world.x - draftShapeDragOriginWorldRef.current.x,
+          y: world.y - draftShapeDragOriginWorldRef.current.y,
+        };
+        draftShapeRef.current = applyDraftShapeHandleDrag(
+          draftShapeOriginRef.current,
+          activeDraftHandleRef.current,
+          deltaWorld,
+          world,
+          cameraRef.current.zoom,
+          event.shiftKey,
+        );
+        activeDirtyRef.current = true;
         scheduleFrame();
         return;
       }
@@ -1780,6 +2112,21 @@ const CanvasViewportInner = forwardRef<
         });
 
         if (
+          toolRef.current === 'shape' &&
+          !isSpacePressedRef.current &&
+          draftShapeRef.current
+        ) {
+          const world = screenToWorld(getLocalPoint(event), cameraRef.current);
+          const hit = hitTestDraftShape(
+            world,
+            draftShapeRef.current,
+            cameraRef.current.zoom,
+          );
+          const nextHover = hit ? getDraftShapeHandleCursor(hit) : null;
+          setSelectionHoverCursor((prev) =>
+            prev === nextHover ? prev : nextHover,
+          );
+        } else if (
           toolRef.current === 'lasso' &&
           !isSpacePressedRef.current &&
           (selectedStrokeIdsRef.current.size > 0 ||
@@ -1797,6 +2144,8 @@ const CanvasViewportInner = forwardRef<
               )
             : null;
           setSelectionHoverCursor((prev) => (prev === nextHover ? prev : nextHover));
+        } else {
+          setSelectionHoverCursor((prev) => (prev === null ? prev : null));
         }
       }
     };
@@ -1851,6 +2200,9 @@ const CanvasViewportInner = forwardRef<
         ) {
           selectionUiDirtyRef.current = true;
         }
+        if (draftShapeRef.current) {
+          draftShapeUiDirtyRef.current = true;
+        }
         updateTelemetryRefValues({
           zoomPercent: Math.round(cameraRef.current.zoom * 100),
         });
@@ -1872,6 +2224,9 @@ const CanvasViewportInner = forwardRef<
         selectedImageIdsRef.current.size > 0
       ) {
         selectionUiDirtyRef.current = true;
+      }
+      if (draftShapeRef.current) {
+        draftShapeUiDirtyRef.current = true;
       }
       scheduleFrame();
     };
@@ -1930,6 +2285,11 @@ const CanvasViewportInner = forwardRef<
         (!isBindingUsed(map, 'Backspace') &&
           matchesShortcut(event, 'Backspace'))
       ) {
+        if (draftShapeRef.current) {
+          event.preventDefault();
+          cancelDraftShapeRef.current();
+          return;
+        }
         if (
           selectedStrokeIdsRef.current.size > 0 ||
           selectedImageIdsRef.current.size > 0
@@ -1993,7 +2353,18 @@ const CanvasViewportInner = forwardRef<
         return;
       }
 
+      if (event.key === 'Enter' && draftShapeRef.current) {
+        event.preventDefault();
+        commitDraftShapeRef.current();
+        return;
+      }
+
       if (event.key === 'Escape') {
+        if (draftShapeRef.current) {
+          event.preventDefault();
+          cancelDraftShapeRef.current();
+          return;
+        }
         clearSelectionRef.current();
         return;
       }
@@ -2019,6 +2390,9 @@ const CanvasViewportInner = forwardRef<
         } else if (matchesShortcut(event, map['tool.highlighter'])) {
           event.preventDefault();
           onToggleToolShortcutRef.current('highlighter');
+        } else if (matchesShortcut(event, map['tool.shape'])) {
+          event.preventDefault();
+          onToggleToolShortcutRef.current('shape');
         } else if (matchesShortcut(event, map['tool.eraser'])) {
           event.preventDefault();
           onToggleToolShortcutRef.current('eraser');

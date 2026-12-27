@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="32" height="32" fill="none">
+  <rect x="8" y="8" width="496" height="496" rx="116" fill="#12161F" />
+
+  <!-- Bold Blue Diagonal + Right Stem -->
+  <path
+    d="M 182 98 L 188 98 L 324 302 L 324 110 Q 324 98 336 98 L 372 98 Q 384 98 384 110 L 384 402 Q 384 414 372 414 L 336 414 Q 324 414 317.8 404.6 L 182 201 Z"
+    fill="#2563EB"
+  />
+
+  <!-- Bold White Pen Barrel -->
+  <path
+    d="M 140 98 L 188 98 L 188 224 C 188 242 182 252 180 264 L 136 264 C 134 252 128 242 128 224 L 128 110 Q 128 98 140 98 Z"
+    fill="#FFFFFF"
+  />
+
+  <!-- Bold White Pen Nib -->
+  <path
+    d="M 136 280 L 180 280 C 183 298 193 314 200 328 C 188 354 176 382 167 412 Q 166.5 414 164.5 414 L 151.5 414 Q 149.5 414 149 412 C 140 382 128 354 116 328 C 123 314 133 298 136 280 Z"
+    fill="#FFFFFF"
+  />
+
+  <!-- High-Contrast Slit & Breather Hole -->
+  <rect x="154" y="346" width="8" height="69" fill="#12161F" />
+  <circle cx="158" cy="338" r="13" fill="#2563EB" />
+</svg>

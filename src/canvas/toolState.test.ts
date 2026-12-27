@@ -51,6 +51,15 @@ describe('toolState lastWritingTool toggle behavior', () => {
     });
   });
 
+  it('toggles shape tool back to lastWritingTool on re-press', () => {
+    const fountain = toggleToolByShortcut(INITIAL_TOOL_STATE, 'fountain');
+    const shape = toggleToolByShortcut(fountain, 'shape');
+    expect(shape).toEqual({ tool: 'shape', lastWritingTool: 'fountain' });
+
+    const back = toggleToolByShortcut(shape, 'shape');
+    expect(back).toEqual({ tool: 'fountain', lastWritingTool: 'fountain' });
+  });
+
   it('does nothing when pressing the shortcut of the already-active writing tool', () => {
     const pen = INITIAL_TOOL_STATE;
     expect(toggleToolByShortcut(pen, 'pen')).toBe(pen);

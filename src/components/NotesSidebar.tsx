@@ -160,11 +160,6 @@ export const NotesSidebar = memo(function NotesSidebar({
                   >
                     <div className="library-card-title">{note.title}</div>
                     <div className="library-card-meta">
-                      <span>
-                        {note.strokeCount}{' '}
-                        {note.strokeCount === 1 ? 'stroke' : 'strokes'}
-                      </span>
-                      <span aria-hidden="true">·</span>
                       <span>{formatUpdatedAt(note.updatedAt)}</span>
                     </div>
                   </div>

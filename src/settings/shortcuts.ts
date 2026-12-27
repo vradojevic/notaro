@@ -2,6 +2,7 @@ export type ShortcutActionId =
   | 'tool.pen'
   | 'tool.fountain'
   | 'tool.highlighter'
+  | 'tool.shape'
   | 'tool.eraser'
   | 'tool.lasso'
   | 'tool.pan'
@@ -34,6 +35,7 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
     group: 'Tools',
     defaultBinding: 'M',
   },
+  { id: 'tool.shape', label: 'Shapes', group: 'Tools', defaultBinding: 'S' },
   { id: 'tool.eraser', label: 'Eraser', group: 'Tools', defaultBinding: 'E' },
   { id: 'tool.lasso', label: 'Lasso', group: 'Tools', defaultBinding: 'L' },
   { id: 'tool.pan', label: 'Pan', group: 'Tools', defaultBinding: 'H' },
@@ -63,6 +65,7 @@ export const DEFAULT_SHORTCUTS: ShortcutMap = {
   'tool.pen': 'P',
   'tool.fountain': 'F',
   'tool.highlighter': 'M',
+  'tool.shape': 'S',
   'tool.eraser': 'E',
   'tool.lasso': 'L',
   'tool.pan': 'H',
@@ -144,15 +147,16 @@ export function matchesShortcut(
 
 export interface AssignShortcutResult {
   readonly shortcuts: ShortcutMap;
-  readonly conflictClearedAction: ShortcutActionId | null;
+  readonly swappedWithAction: ShortcutActionId | null;
+  readonly swappedBinding: string;
   readonly error: string | null;
 }
 
 /**
  * Assigns a new shortcut binding to `actionId`, preventing duplicates:
  * - Rejects `Space` (reserved for hold-to-pan) and `Escape` (reserved to cancel).
- * - If another action already uses `binding`, removes the duplicate from that action
- *   and reports `conflictClearedAction` so the UI can warn the user clearly.
+ * - If another action already uses `binding`, automatically swaps it with `actionId`'s
+ *   previous binding so neither action loses its shortcut.
  */
 export function assignShortcut(
   current: ShortcutMap,
@@ -163,34 +167,38 @@ export function assignShortcut(
   if (!normalized || normalized === 'Escape') {
     return {
       shortcuts: current,
-      conflictClearedAction: null,
+      swappedWithAction: null,
+      swappedBinding: '',
       error: 'Escape is reserved to cancel recording.',
     };
   }
   if (normalized === 'Space') {
     return {
       shortcuts: current,
-      conflictClearedAction: null,
+      swappedWithAction: null,
+      swappedBinding: '',
       error: 'Space is reserved for hold-to-pan navigation.',
     };
   }
 
-  let conflictClearedAction: ShortcutActionId | null = null;
+  const previousBinding = current[actionId];
+  let swappedWithAction: ShortcutActionId | null = null;
   const next: ShortcutMap = { ...current };
 
   for (let i = 0; i < SHORTCUT_DEFINITIONS.length; i += 1) {
     const def = SHORTCUT_DEFINITIONS[i];
     if (!def || def.id === actionId) continue;
     if (next[def.id].toLowerCase() === normalized.toLowerCase()) {
-      next[def.id] = '';
-      conflictClearedAction = def.id;
+      next[def.id] = previousBinding;
+      swappedWithAction = def.id;
     }
   }
 
   next[actionId] = normalized;
   return {
     shortcuts: next,
-    conflictClearedAction,
+    swappedWithAction,
+    swappedBinding: swappedWithAction ? previousBinding : '',
     error: null,
   };
 }

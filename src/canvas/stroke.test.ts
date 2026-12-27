@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   CONSTANT_NO_PRESSURE_VALUE,
   DARK_MODE_INK_COLOR,
+  LIGHT_MODE_INK_COLOR,
   DEFAULT_PEN_STYLE,
   FOUNTAIN_PEN_CONFIG,
   HIGHLIGHTER_OPACITY,
@@ -333,11 +334,16 @@ describe('stroke generation, capsule Bezier sweep, pressure range, and fountain 
     });
   });
 
-  it('adapts black/dark-neutral ink to white on Dark paper without altering other colors', () => {
+  it('adapts black/white neutral ink per note paper without altering other colors', () => {
     expect(resolveInkDisplayColor('#000000', 'dark')).toBe(DARK_MODE_INK_COLOR);
     expect(resolveInkDisplayColor('#18181b', 'dark')).toBe(DARK_MODE_INK_COLOR);
     expect(resolveInkDisplayColor('#18181b', 'light')).toBe('#18181b');
     expect(resolveInkDisplayColor('#000', 'dark')).toBe(DARK_MODE_INK_COLOR);
+
+    expect(resolveInkDisplayColor('#ffffff', 'light')).toBe(LIGHT_MODE_INK_COLOR);
+    expect(resolveInkDisplayColor('#f2efe9', 'light')).toBe(LIGHT_MODE_INK_COLOR);
+    expect(resolveInkDisplayColor('#ffffff', 'dark')).toBe('#ffffff');
+    expect(resolveInkDisplayColor('#d6d3d1', 'light')).toBe('#d6d3d1');
 
     expect(resolveInkDisplayColor('#2563eb', 'dark')).toBe('#2563eb');
     expect(resolveInkDisplayColor('#dc2626', 'dark')).toBe('#dc2626');
