@@ -44,6 +44,7 @@ import {
   transformImage,
   transformRenderStroke,
 } from './lasso.ts';
+import { PdfPageCache } from './pdfRenderer.ts';
 import {
   computeBackingStoreSize,
   renderActiveLayer,
@@ -93,6 +94,7 @@ import type {
   InkTool,
   InputPointerType,
   NoteBackground,
+  NotePdfDocument,
   Point2D,
   PointerEventSource,
   RenderImage,
@@ -116,6 +118,8 @@ export interface CanvasViewportHandle {
   loadDocument: (
     strokes: readonly StrokeData[],
     images: readonly RenderImage[],
+    pdf?: NotePdfDocument | null,
+    pdfBytes?: Uint8Array | null,
   ) => void;
   getCameraAndViewport: () => {
     camera: Camera;
@@ -303,6 +307,8 @@ const CanvasViewportInner = forwardRef<
   const cameraRef = useRef<Camera>(DEFAULT_CAMERA);
   const strokesRef = useRef<RenderStroke[]>([]);
   const imagesRef = useRef<RenderImage[]>([]);
+  const pdfDocRef = useRef<NotePdfDocument | null>(null);
+  const pdfCacheRef = useRef<PdfPageCache | null>(null);
   const historyRef = useRef<CanvasHistory<RenderStroke, RenderImage>>(
     new CanvasHistory(),
   );
@@ -352,7 +358,7 @@ const CanvasViewportInner = forwardRef<
   const activeResizeHandleRef = useRef<ResizeHandle | null>(null);
   const selectionTransformRef = useRef<SelectionTransformPreview | null>(null);
 
-  // Paint-style draft shape refs
+  // Editable draft shape refs
   const draftShapeRef = useRef<DraftShape | null>(null);
   const draftShapeOriginRef = useRef<DraftShape | null>(null);
   const draftShapeDragOriginWorldRef = useRef<Point2D>({ x: 0, y: 0 });
@@ -479,7 +485,13 @@ const CanvasViewportInner = forwardRef<
       loadDocument(
         strokes: readonly StrokeData[],
         images: readonly RenderImage[],
+        pdf?: NotePdfDocument | null,
+        pdfBytes?: Uint8Array | null,
       ) {
+        pdfCacheRef.current?.dispose();
+        pdfCacheRef.current = null;
+        pdfDocRef.current = pdf ?? null;
+
         strokesRef.current = strokes.map(hydrateRenderStroke);
         imagesRef.current = images.slice();
         activePointsRef.current = [];
@@ -493,7 +505,33 @@ const CanvasViewportInner = forwardRef<
         interactionModeRef.current = 'idle';
         activePointerIdRef.current = null;
         historyRef.current.reset();
-        cameraRef.current = DEFAULT_CAMERA;
+
+        if (pdf && pdf.pages.length > 0) {
+          const firstPage = pdf.pages[0]!;
+          const viewW = Math.max(320, metricsRef.current.cssWidth);
+          const fitZoom = Math.max(
+            0.4,
+            Math.min(1, (viewW - 88) / Math.max(1, firstPage.worldWidth)),
+          );
+          cameraRef.current = {
+            x: viewW * 0.5,
+            y: 36,
+            zoom: fitZoom,
+          };
+
+          const cache = new PdfPageCache(() => {
+            baseDirtyRef.current = true;
+            scheduleFrameRef.current();
+          });
+          pdfCacheRef.current = cache;
+          if (pdfBytes && pdfBytes.byteLength > 0) {
+            void cache.load(pdfBytes);
+          } else {
+            cache.markMissing();
+          }
+        } else {
+          cameraRef.current = DEFAULT_CAMERA;
+        }
 
         baseDirtyRef.current = true;
         if (activeLayerHasContentRef.current) {
@@ -504,7 +542,7 @@ const CanvasViewportInner = forwardRef<
         onDraftShapeChangeRef.current(null);
         updateTelemetryRefValues({
           strokeCount: strokesRef.current.length,
-          zoomPercent: Math.round(DEFAULT_CAMERA.zoom * 100),
+          zoomPercent: Math.round(cameraRef.current.zoom * 100),
         });
         scheduleFrameRef.current();
       },
@@ -711,6 +749,8 @@ const CanvasViewportInner = forwardRef<
           backgroundRef.current,
           isTransformingSelection ? selectedStrokeIdsRef.current : undefined,
           isTransformingSelection ? selectedImageIdsRef.current : undefined,
+          pdfDocRef.current,
+          pdfCacheRef.current,
         );
       }
 
@@ -830,7 +870,7 @@ const CanvasViewportInner = forwardRef<
           metrics,
           camera,
           overlay,
-          backgroundRef.current.theme,
+          pdfDocRef.current ? 'light' : backgroundRef.current.theme,
         );
 
         if (isEditingDraftShape) {
@@ -1790,7 +1830,7 @@ const CanvasViewportInner = forwardRef<
             return;
           }
 
-          // MS Paint-style flow: tapping outside finalizes the previous shape,
+          // Tapping outside finalizes the previous shape,
           // and immediately dragging starts drawing the next shape in one gesture.
           // Tiny accidental taps are discarded on pointerup by isDraftShapeMeaningful.
           commitDraftShapeRef.current();
@@ -2483,6 +2523,8 @@ const CanvasViewportInner = forwardRef<
         window.clearTimeout(zoomSettleTimerRef.current);
         zoomSettleTimerRef.current = null;
       }
+      pdfCacheRef.current?.dispose();
+      pdfCacheRef.current = null;
     };
   }, []);
 

@@ -171,4 +171,16 @@ export class BrowserLocalNoteStorage implements NoteStorage {
   async deleteAsset(assetFile: string): Promise<void> {
     await this.assetStore.delete(assetFile);
   }
+
+  async savePdf(pdfFile: string, bytes: Uint8Array): Promise<void> {
+    await this.assetStore.put(`pdf:${pdfFile}`, bytes);
+  }
+
+  async loadPdf(pdfFile: string): Promise<Uint8Array | null> {
+    return this.assetStore.get(`pdf:${pdfFile}`);
+  }
+
+  async deletePdf(pdfFile: string): Promise<void> {
+    await this.assetStore.delete(`pdf:${pdfFile}`);
+  }
 }

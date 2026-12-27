@@ -21,6 +21,7 @@ import {
 
 const NOTES_DIR = 'Notaro';
 const ASSETS_DIR = 'Notaro/assets';
+const PDFS_DIR = 'Notaro/pdfs';
 
 function noteFilePath(id: string): string {
   // Sanitize id so only flat filenames inside Documents/Notaro/ can ever be accessed
@@ -31,6 +32,11 @@ function noteFilePath(id: string): string {
 function assetFilePath(assetFile: string): string {
   const safeName = assetFile.replace(/[^a-zA-Z0-9._-]/g, '_');
   return `${ASSETS_DIR}/${safeName}`;
+}
+
+function pdfFilePath(pdfFile: string): string {
+  const safeName = pdfFile.replace(/[^a-zA-Z0-9._-]/g, '_');
+  return `${PDFS_DIR}/${safeName}`;
 }
 
 /**
@@ -127,6 +133,30 @@ export class TauriFsNoteStorage implements NoteStorage {
 
   async deleteAsset(assetFile: string): Promise<void> {
     const path = assetFilePath(assetFile);
+    const fileExists = await exists(path, { baseDir: BaseDirectory.Document });
+    if (fileExists) {
+      await remove(path, { baseDir: BaseDirectory.Document });
+    }
+  }
+
+  async savePdf(pdfFile: string, bytes: Uint8Array): Promise<void> {
+    await this.ensureDir(PDFS_DIR);
+    await writeFile(pdfFilePath(pdfFile), bytes, {
+      baseDir: BaseDirectory.Document,
+    });
+  }
+
+  async loadPdf(pdfFile: string): Promise<Uint8Array | null> {
+    const path = pdfFilePath(pdfFile);
+    const fileExists = await exists(path, { baseDir: BaseDirectory.Document });
+    if (!fileExists) {
+      return null;
+    }
+    return readFile(path, { baseDir: BaseDirectory.Document });
+  }
+
+  async deletePdf(pdfFile: string): Promise<void> {
+    const path = pdfFilePath(pdfFile);
     const fileExists = await exists(path, { baseDir: BaseDirectory.Document });
     if (fileExists) {
       await remove(path, { baseDir: BaseDirectory.Document });

@@ -10,6 +10,7 @@ interface TopCommandBarProps {
   history: HistoryStatus;
   zoomPercent: number;
   shortcuts: ShortcutMap;
+  isPdfBusy?: boolean;
   onToggleSidebar: () => void;
   onRenameActiveNote: (nextTitle: string) => void;
   onUndo: () => void;
@@ -17,6 +18,8 @@ interface TopCommandBarProps {
   onZoomIn: () => void;
   onZoomOut: () => void;
   onResetView: () => void;
+  onImportPdf: () => void;
+  onOpenExportPdf: () => void;
   onOpenSettings: () => void;
 }
 
@@ -31,6 +34,7 @@ export const TopCommandBar = memo(function TopCommandBar({
   history,
   zoomPercent,
   shortcuts,
+  isPdfBusy = false,
   onToggleSidebar,
   onRenameActiveNote,
   onUndo,
@@ -38,6 +42,8 @@ export const TopCommandBar = memo(function TopCommandBar({
   onZoomIn,
   onZoomOut,
   onResetView,
+  onImportPdf,
+  onOpenExportPdf,
   onOpenSettings,
 }: TopCommandBarProps) {
   const [titleDraft, setTitleDraft] = useState(noteTitle);
@@ -309,6 +315,66 @@ export const TopCommandBar = memo(function TopCommandBar({
             <path d="M3 3v5h5" />
           </svg>
         </button>
+
+        <span className="topbar-sep" aria-hidden="true" />
+
+        <div className="topbar-group">
+          <button
+            type="button"
+            className="topbar-icon-btn"
+            title="Import PDF into new note"
+            aria-label="Import PDF"
+            disabled={isPdfBusy}
+            onClick={(e) => {
+              onImportPdf();
+              blurAfterClick(e);
+            }}
+          >
+            <svg
+              className="topbar-icon"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.85"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z" />
+              <polyline points="14 2 14 8 20 8" />
+              <path d="M12 12v6" />
+              <path d="m9.5 14.5 2.5-2.5 2.5 2.5" />
+            </svg>
+          </button>
+
+          <button
+            type="button"
+            className="topbar-icon-btn"
+            title="Export current note as PDF"
+            aria-label="Export PDF"
+            disabled={isPdfBusy}
+            onClick={(e) => {
+              onOpenExportPdf();
+              blurAfterClick(e);
+            }}
+          >
+            <svg
+              className="topbar-icon"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.85"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z" />
+              <polyline points="14 2 14 8 20 8" />
+              <path d="M12 18v-6" />
+              <path d="m9.5 15.5 2.5 2.5 2.5-2.5" />
+            </svg>
+          </button>
+        </div>
 
         <span className="topbar-sep" aria-hidden="true" />
 

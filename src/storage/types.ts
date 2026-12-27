@@ -5,7 +5,9 @@ import type {
   ImageMimeType,
   InkTool,
   NoteBackground,
+  NotePdfDocument,
   PaperTheme,
+  PdfPageMetric,
   StrokeData,
 } from '../canvas/types.ts';
 import { DEFAULT_GRID_SIZE, GRID_SIZE_RANGE } from '../canvas/renderer.ts';
@@ -26,6 +28,7 @@ export const DEFAULT_NOTE_BACKGROUND: NoteBackground = {
 /**
  * Serialized note JSON schema saved to Documents/Notaro/<id>.json.
  * Binary image assets live in Documents/Notaro/assets/<assetFile>.
+ * Imported PDF copies live in Documents/Notaro/pdfs/<pdfFile>.
  */
 export interface NoteDocument {
   readonly id: string;
@@ -35,6 +38,7 @@ export interface NoteDocument {
   readonly background: NoteBackground;
   readonly strokes: readonly StrokeData[];
   readonly images: readonly CanvasImageData[];
+  readonly pdf?: NotePdfDocument;
 }
 
 export interface NoteSummary {
@@ -43,6 +47,7 @@ export interface NoteSummary {
   readonly createdAt: number;
   readonly updatedAt: number;
   readonly strokeCount: number;
+  readonly hasPdf?: boolean;
 }
 
 export interface NoteStorage {
@@ -55,6 +60,9 @@ export interface NoteStorage {
   saveAsset(assetFile: string, bytes: Uint8Array): Promise<void>;
   loadAsset(assetFile: string): Promise<Uint8Array | null>;
   deleteAsset(assetFile: string): Promise<void>;
+  savePdf(pdfFile: string, bytes: Uint8Array): Promise<void>;
+  loadPdf(pdfFile: string): Promise<Uint8Array | null>;
+  deletePdf(pdfFile: string): Promise<void>;
 }
 
 let fallbackIdCounter = 0;
@@ -90,6 +98,7 @@ export function toNoteSummary(note: NoteDocument): NoteSummary {
     createdAt: note.createdAt,
     updatedAt: note.updatedAt,
     strokeCount: note.strokes.length,
+    ...(note.pdf ? { hasPdf: true } : {}),
   };
 }
 
@@ -276,9 +285,92 @@ function parseCanvasImage(raw: unknown): CanvasImageData | null {
   };
 }
 
+function parsePdfPageMetric(raw: unknown): PdfPageMetric | null {
+  if (!raw || typeof raw !== 'object') {
+    return null;
+  }
+  const obj = raw as Record<string, unknown>;
+  if (
+    typeof obj.pageNumber !== 'number' ||
+    !Number.isFinite(obj.pageNumber) ||
+    obj.pageNumber < 1 ||
+    typeof obj.widthPt !== 'number' ||
+    !Number.isFinite(obj.widthPt) ||
+    obj.widthPt <= 0 ||
+    typeof obj.heightPt !== 'number' ||
+    !Number.isFinite(obj.heightPt) ||
+    obj.heightPt <= 0 ||
+    typeof obj.worldX !== 'number' ||
+    !Number.isFinite(obj.worldX) ||
+    typeof obj.worldY !== 'number' ||
+    !Number.isFinite(obj.worldY) ||
+    typeof obj.worldWidth !== 'number' ||
+    !Number.isFinite(obj.worldWidth) ||
+    obj.worldWidth <= 0 ||
+    typeof obj.worldHeight !== 'number' ||
+    !Number.isFinite(obj.worldHeight) ||
+    obj.worldHeight <= 0
+  ) {
+    return null;
+  }
+
+  return {
+    pageNumber: Math.round(obj.pageNumber),
+    widthPt: obj.widthPt,
+    heightPt: obj.heightPt,
+    worldX: obj.worldX,
+    worldY: obj.worldY,
+    worldWidth: obj.worldWidth,
+    worldHeight: obj.worldHeight,
+  };
+}
+
+function parseNotePdf(raw: unknown): NotePdfDocument | undefined {
+  if (!raw || typeof raw !== 'object') {
+    return undefined;
+  }
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.pdfFile !== 'string' || obj.pdfFile.trim().length === 0) {
+    return undefined;
+  }
+  if (!Array.isArray(obj.pages)) {
+    return undefined;
+  }
+
+  const pages: PdfPageMetric[] = [];
+  for (let i = 0; i < obj.pages.length; i += 1) {
+    const metric = parsePdfPageMetric(obj.pages[i]);
+    if (metric) {
+      pages.push(metric);
+    }
+  }
+  if (pages.length === 0) {
+    return undefined;
+  }
+
+  const pageGap =
+    typeof obj.pageGap === 'number' && Number.isFinite(obj.pageGap) && obj.pageGap >= 0
+      ? obj.pageGap
+      : 32;
+
+  return {
+    pdfFile: obj.pdfFile.trim(),
+    originalName:
+      typeof obj.originalName === 'string' && obj.originalName.trim().length > 0
+        ? obj.originalName.trim()
+        : obj.pdfFile.trim(),
+    pageCount:
+      typeof obj.pageCount === 'number' && obj.pageCount >= pages.length
+        ? Math.round(obj.pageCount)
+        : pages.length,
+    pageGap,
+    pages,
+  };
+}
+
 /**
  * Safely parses and validates a serialized NoteDocument JSON string.
- * Backward compatible with Phase 2 notes that omit the `images` field.
+ * Backward compatible with older notes that omit `images` or `pdf`.
  */
 export function parseNoteDocument(jsonText: string): NoteDocument | null {
   let parsed: unknown;
@@ -317,6 +409,8 @@ export function parseNoteDocument(jsonText: string): NoteDocument | null {
     }
   }
 
+  const pdf = parseNotePdf(obj.pdf);
+
   return {
     id: obj.id,
     title:
@@ -328,6 +422,7 @@ export function parseNoteDocument(jsonText: string): NoteDocument | null {
     background: parseBackground(obj.background),
     strokes,
     images,
+    ...(pdf ? { pdf } : {}),
   };
 }
 
@@ -344,6 +439,7 @@ export function serializeNoteDocument(note: NoteDocument): string {
       background: note.background,
       strokes: note.strokes,
       images: note.images,
+      ...(note.pdf ? { pdf: note.pdf } : {}),
     },
     null,
     2,

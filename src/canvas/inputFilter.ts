@@ -18,7 +18,7 @@ export interface ToolStabilizationProfile {
 }
 
 /**
- * Centralized per-tool stabilization tuning table (Samsung Notes / Inkodo feel):
+ * Centralized per-tool stabilization tuning table:
  * - `pen`: silky hand-tremor suppression on slow/normal handwriting with <2.2px lag when writing fast
  * - `fountain`: slightly silkier calligraphic arcs
  * - `highlighter`: steadier straight underlining strokes

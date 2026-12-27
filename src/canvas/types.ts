@@ -159,7 +159,7 @@ export type DraftShapeHandle =
   | 'move';
 
 /**
- * Editable Paint-style draft shape in world coordinates before the user finalizes it.
+ * Editable draft shape in world coordinates before the user finalizes it.
  * - For `line`, `(startX, startY)` and `(endX, endY)` are the two endpoints.
  * - For `rectangle` and `ellipse`, they define opposite corners of the bounding box.
  */
@@ -177,6 +177,33 @@ export interface DraftShape {
 export interface DraftShapeSummary {
   readonly kind: ShapeKind;
   readonly screenBounds: BoundingBox;
+}
+
+/**
+ * World-space layout and original PDF point metrics for a single PDF page.
+ * Pages are stacked vertically in world space so ink, images, lasso, and eraser
+ * stay 100% aligned across zoom/pan and vector PDF export.
+ */
+export interface PdfPageMetric {
+  readonly pageNumber: number;
+  readonly widthPt: number;
+  readonly heightPt: number;
+  readonly worldX: number;
+  readonly worldY: number;
+  readonly worldWidth: number;
+  readonly worldHeight: number;
+}
+
+/**
+ * Serializable PDF attachment metadata stored inside a note's JSON.
+ * Raw PDF bytes live separately in Documents/Notaro/pdfs/<pdfFile>.
+ */
+export interface NotePdfDocument {
+  readonly pdfFile: string;
+  readonly originalName: string;
+  readonly pageCount: number;
+  readonly pageGap: number;
+  readonly pages: readonly PdfPageMetric[];
 }
 
 export interface HistoryStatus {

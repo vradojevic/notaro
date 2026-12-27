@@ -161,6 +161,9 @@ export const NotesSidebar = memo(function NotesSidebar({
                     <div className="library-card-title">{note.title}</div>
                     <div className="library-card-meta">
                       <span>{formatUpdatedAt(note.updatedAt)}</span>
+                      {note.hasPdf && (
+                        <span className="library-pdf-badge">PDF</span>
+                      )}
                     </div>
                   </div>
                 )}
