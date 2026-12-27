@@ -9,20 +9,24 @@ import {
   prepareImageFromBlob,
 } from './canvas/imageLoader.ts';
 import {
+  DEFAULT_FOUNTAIN_COLOR,
+  DEFAULT_FOUNTAIN_SIZE,
+  DEFAULT_HIGHLIGHTER_COLOR,
+  DEFAULT_HIGHLIGHTER_SIZE,
+  DEFAULT_PEN_COLOR,
+  DEFAULT_PEN_SIZE,
+  resolveInkDisplayColor,
+} from './canvas/stroke.ts';
+import {
   INITIAL_TOOL_STATE,
   selectToolState,
   toggleToolByShortcut,
   type ToolSelectionState,
 } from './canvas/toolState.ts';
-import {
-  DEFAULT_HIGHLIGHTER_COLOR,
-  DEFAULT_HIGHLIGHTER_SIZE,
-  DEFAULT_PEN_COLOR,
-  DEFAULT_PEN_SIZE,
-} from './canvas/stroke.ts';
 import type {
   CanvasBackground,
   DebugTelemetry,
+  EraserMode,
   HistoryStatus,
   InkTool,
   NoteBackground,
@@ -31,11 +35,24 @@ import type {
   SelectionSummary,
   ToolMode,
 } from './canvas/types.ts';
-import { DebugHud } from './components/DebugHud.tsx';
 import { FloatingToolbar } from './components/FloatingToolbar.tsx';
 import { NotesSidebar, type SaveStatus } from './components/NotesSidebar.tsx';
 import { SelectionActionBar } from './components/SelectionActionBar.tsx';
-import { SettingsModal } from './components/SettingsModal.tsx';
+import {
+  SettingsModal,
+  type PreferencesTab,
+} from './components/SettingsModal.tsx';
+import { TopCommandBar } from './components/TopCommandBar.tsx';
+import {
+  loadRecentColors,
+  pushRecentColor,
+  saveRecentColors,
+} from './settings/colors.ts';
+import {
+  loadPreferences,
+  savePreferences,
+  type AppPreferences,
+} from './settings/preferences.ts';
 import {
   loadShortcuts,
   saveShortcuts,
@@ -74,17 +91,39 @@ const INITIAL_SELECTION: SelectionSummary = {
   screenBounds: null,
 };
 
+function getToolDisplayLabel(tool: ToolMode, isSpacePanning: boolean): string {
+  if (isSpacePanning || tool === 'pan') return 'Pan';
+  switch (tool) {
+    case 'pen':
+      return 'Pen';
+    case 'fountain':
+      return 'Fountain Pen';
+    case 'highlighter':
+      return 'Highlighter';
+    case 'eraser':
+      return 'Eraser';
+    case 'lasso':
+      return 'Lasso';
+  }
+}
+
 export function App() {
   const storage = useMemo(() => createNoteStorage(), []);
   const viewportRef = useRef<CanvasViewportHandle | null>(null);
 
-  // Tool & ink style state (Pen and Highlighter keep independent color & thickness)
+  // Tool & ink style state (Pen, Fountain Pen, and Highlighter keep independent color & thickness)
   const [toolState, setToolState] =
     useState<ToolSelectionState>(INITIAL_TOOL_STATE);
   const tool = toolState.tool;
   const lastWritingTool: InkTool = toolState.lastWritingTool;
   const [penColor, setPenColor] = useState<string>(DEFAULT_PEN_COLOR);
   const [penSize, setPenSize] = useState<number>(DEFAULT_PEN_SIZE);
+  const [fountainColor, setFountainColor] = useState<string>(
+    DEFAULT_FOUNTAIN_COLOR,
+  );
+  const [fountainSize, setFountainSize] = useState<number>(
+    DEFAULT_FOUNTAIN_SIZE,
+  );
   const [highlighterColor, setHighlighterColor] = useState<string>(
     DEFAULT_HIGHLIGHTER_COLOR,
   );
@@ -98,12 +137,21 @@ export function App() {
   const [selection, setSelection] = useState<SelectionSummary>(INITIAL_SELECTION);
   const [imageCount, setImageCount] = useState<number>(0);
 
-  // Settings & Customizable Shortcuts state
+  // Preferences, Customizable Shortcuts, and Recent Colors state
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
+  const [settingsTab, setSettingsTab] = useState<PreferencesTab>('inking');
+  const [preferences, setPreferences] = useState<AppPreferences>(() =>
+    loadPreferences(),
+  );
   const [shortcuts, setShortcuts] = useState<ShortcutMap>(() => loadShortcuts());
+  const [recentColors, setRecentColors] = useState<string[]>(() =>
+    loadRecentColors(),
+  );
 
-  // Notes & Sidebar state
-  const [sidebarOpen, setSidebarOpen] = useState<boolean>(false);
+  // Notes & Docked Library Sidebar state
+  const [sidebarOpen, setSidebarOpen] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 1024 : true,
+  );
   const [notes, setNotes] = useState<NoteSummary[]>([]);
   const [activeNoteId, setActiveNoteId] = useState<string>('');
   const [activeNoteTitle, setActiveNoteTitle] = useState<string>('Untitled Note');
@@ -119,11 +167,30 @@ export function App() {
   const activeObjectUrlsRef = useRef<string[]>([]);
 
   const activeInkTool: InkTool =
-    tool === 'highlighter' ? 'highlighter' : tool === 'pen' ? 'pen' : lastWritingTool;
+    tool === 'highlighter'
+      ? 'highlighter'
+      : tool === 'fountain'
+        ? 'fountain'
+        : tool === 'pen'
+          ? 'pen'
+          : lastWritingTool;
   const activeInkColor =
-    activeInkTool === 'highlighter' ? highlighterColor : penColor;
+    activeInkTool === 'highlighter'
+      ? highlighterColor
+      : activeInkTool === 'fountain'
+        ? fountainColor
+        : penColor;
   const activeInkSize =
-    activeInkTool === 'highlighter' ? highlighterSize : penSize;
+    activeInkTool === 'highlighter'
+      ? highlighterSize
+      : activeInkTool === 'fountain'
+        ? fountainSize
+        : penSize;
+
+  // Sync Atelier Light / Studio Obsidian theme token attribute on root <html>
+  useEffect(() => {
+    document.documentElement.dataset.theme = background.theme;
+  }, [background.theme]);
 
   const revokeActiveObjectUrls = useCallback(() => {
     for (const url of activeObjectUrlsRef.current) {
@@ -302,7 +369,7 @@ export function App() {
     [storage],
   );
 
-  // Global Ctrl+V clipboard image paste listener (supports Windows Win+Shift+S screenshots)
+  // Global Ctrl+V clipboard image paste listener
   useEffect(() => {
     const handlePaste = (event: ClipboardEvent) => {
       if (
@@ -354,16 +421,64 @@ export function App() {
     saveShortcuts(next);
   }, []);
 
+  const handleTogglePenPressure = useCallback((enabled: boolean) => {
+    setPreferences((prev) => {
+      const next: AppPreferences = { ...prev, penPressureEnabled: enabled };
+      savePreferences(next);
+      return next;
+    });
+  }, []);
+
+  const handleChangeEraserSize = useCallback((size: number) => {
+    setPreferences((prev) => {
+      const next: AppPreferences = {
+        ...prev,
+        eraserSize: size,
+        eraserMatchCursor: false,
+      };
+      savePreferences(next);
+      return next;
+    });
+  }, []);
+
+  const handleToggleEraserMatchCursor = useCallback(() => {
+    setPreferences((prev) => {
+      const next: AppPreferences = {
+        ...prev,
+        eraserMatchCursor: !prev.eraserMatchCursor,
+      };
+      savePreferences(next);
+      return next;
+    });
+  }, []);
+
+  const handleChangeEraserMode = useCallback((mode: EraserMode) => {
+    setPreferences((prev) => {
+      const next: AppPreferences = { ...prev, eraserMode: mode };
+      savePreferences(next);
+      return next;
+    });
+  }, []);
+
   const handleSelectColor = useCallback(
     (color: string) => {
-      const targetInkTool =
-        tool === 'pen' || tool === 'highlighter' ? tool : lastWritingTool;
+      const targetInkTool: InkTool =
+        tool === 'pen' || tool === 'fountain' || tool === 'highlighter'
+          ? tool
+          : lastWritingTool;
       if (targetInkTool === 'highlighter') {
         setHighlighterColor(color);
+      } else if (targetInkTool === 'fountain') {
+        setFountainColor(color);
       } else {
         setPenColor(color);
       }
-      if (tool !== 'pen' && tool !== 'highlighter') {
+      setRecentColors((prev) => {
+        const next = pushRecentColor(prev, color);
+        saveRecentColors(next);
+        return next;
+      });
+      if (tool !== 'pen' && tool !== 'fountain' && tool !== 'highlighter') {
         setToolState((prev) => selectToolState(prev, targetInkTool));
       }
     },
@@ -372,10 +487,14 @@ export function App() {
 
   const handleSelectSize = useCallback(
     (size: number) => {
-      const targetInkTool =
-        tool === 'pen' || tool === 'highlighter' ? tool : lastWritingTool;
+      const targetInkTool: InkTool =
+        tool === 'pen' || tool === 'fountain' || tool === 'highlighter'
+          ? tool
+          : lastWritingTool;
       if (targetInkTool === 'highlighter') {
         setHighlighterSize(size);
+      } else if (targetInkTool === 'fountain') {
+        setFountainSize(size);
       } else {
         setPenSize(size);
       }
@@ -436,6 +555,10 @@ export function App() {
     [scheduleAutoSave],
   );
 
+  const handleToggleTheme = useCallback(() => {
+    handleChangePaperTheme(background.theme === 'light' ? 'dark' : 'light');
+  }, [background.theme, handleChangePaperTheme]);
+
   const handleCreateNote = useCallback(async () => {
     await flushSave();
     const nextNumber = notes.length + 1;
@@ -488,6 +611,15 @@ export function App() {
     [scheduleAutoSave, storage, upsertNoteSummary],
   );
 
+  const handleRenameActiveNote = useCallback(
+    (nextTitle: string) => {
+      if (activeNoteId) {
+        void handleRenameNote(activeNoteId, nextTitle);
+      }
+    },
+    [activeNoteId, handleRenameNote],
+  );
+
   const handleDeleteNote = useCallback(
     async (id: string) => {
       if (id === activeNoteRef.current?.id && saveTimerRef.current !== null) {
@@ -498,7 +630,6 @@ export function App() {
         await flushSave();
       }
 
-      // Clean up binary image assets owned by the deleted note
       const toDelete =
         id === activeNoteRef.current?.id
           ? activeNoteRef.current
@@ -569,6 +700,14 @@ export function App() {
     viewportRef.current?.clear();
   }, []);
 
+  const handleZoomIn = useCallback(() => {
+    viewportRef.current?.zoomBy(1.2);
+  }, []);
+
+  const handleZoomOut = useCallback(() => {
+    viewportRef.current?.zoomBy(1 / 1.2);
+  }, []);
+
   const handleResetView = useCallback(() => {
     viewportRef.current?.resetView();
   }, []);
@@ -577,112 +716,181 @@ export function App() {
     setSidebarOpen((prev) => !prev);
   }, []);
 
+  const handleOpenSettings = useCallback(() => {
+    setSettingsTab('inking');
+    setSettingsOpen(true);
+  }, []);
+
+  const handleOpenShortcuts = useCallback(() => {
+    setSettingsTab('shortcuts');
+    setSettingsOpen(true);
+  }, []);
+
+  const activeChipColor = resolveInkDisplayColor(
+    activeInkColor,
+    background.theme,
+  );
+  const showInkOnChip =
+    !telemetry.isSpacePanning &&
+    (tool === 'pen' || tool === 'fountain' || tool === 'highlighter');
+  const showEraserOnChip = !telemetry.isSpacePanning && tool === 'eraser';
+
   return (
-    <main
-      className={`app-shell theme-${background.theme}${sidebarOpen ? ' is-sidebar-open' : ''}`}
-    >
-      <CanvasViewport
-        ref={viewportRef}
-        tool={tool}
-        inkColor={activeInkColor}
-        inkSize={activeInkSize}
-        background={background}
-        shortcuts={shortcuts}
-        shortcutsDisabled={settingsOpen}
-        onSelectTool={handleSelectTool}
-        onToggleToolShortcut={handleToggleToolShortcut}
-        onTelemetryChange={setTelemetry}
-        onHistoryChange={setHistory}
-        onSelectionChange={setSelection}
-        onDocumentChange={handleDocumentChange}
-      />
-
-      <SelectionActionBar
-        selection={selection}
-        shortcuts={shortcuts}
-        onRecolor={handleRecolorSelection}
-        onDuplicate={handleDuplicateSelection}
-        onDelete={handleDeleteSelection}
-      />
-
-      <NotesSidebar
-        isOpen={sidebarOpen}
-        notes={notes}
-        activeNoteId={activeNoteId}
-        activeNoteTitle={activeNoteTitle}
+    <div className="atelier-shell">
+      {/* Zone 1: Integrated 44px Top Command Bar */}
+      <TopCommandBar
+        sidebarOpen={sidebarOpen}
+        noteTitle={activeNoteTitle}
         saveStatus={saveStatus}
-        storageLocation={storage.locationLabel}
-        onToggle={handleToggleSidebar}
-        onCreateNote={() => {
-          void handleCreateNote();
-        }}
-        onSelectNote={(id) => {
-          void handleSelectNote(id);
-        }}
-        onRenameNote={(id, title) => {
-          void handleRenameNote(id, title);
-        }}
-        onDeleteNote={(id) => {
-          void handleDeleteNote(id);
-        }}
-      />
-
-      <FloatingToolbar
-        tool={tool}
-        activeInkTool={activeInkTool}
-        inkColor={activeInkColor}
-        inkSize={activeInkSize}
-        background={background}
         history={history}
+        zoomPercent={telemetry.zoomPercent}
+        theme={background.theme}
         shortcuts={shortcuts}
-        isSpacePanning={telemetry.isSpacePanning}
-        hasContent={telemetry.strokeCount > 0 || imageCount > 0}
-        onSelectTool={handleSelectTool}
-        onSelectColor={handleSelectColor}
-        onSelectSize={handleSelectSize}
-        onChangeBackground={handleChangeBackgroundPattern}
-        onChangeTheme={handleChangePaperTheme}
-        onInsertImageFile={handleInsertImageFile}
+        onToggleSidebar={handleToggleSidebar}
+        onRenameActiveNote={handleRenameActiveNote}
         onUndo={handleUndo}
         onRedo={handleRedo}
-        onClear={handleClear}
+        onZoomIn={handleZoomIn}
+        onZoomOut={handleZoomOut}
         onResetView={handleResetView}
+        onToggleTheme={handleToggleTheme}
+        onOpenSettings={handleOpenSettings}
       />
 
-      <button
-        type="button"
-        className="settings-trigger-btn"
-        title="Options & Shortcuts"
-        aria-label="Options and Shortcuts"
-        onClick={(e) => {
-          setSettingsOpen(true);
-          e.currentTarget.blur();
-        }}
-      >
-        <svg
-          className="toolbar-icon"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.9"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          aria-hidden="true"
-        >
-          <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" />
-          <circle cx="12" cy="12" r="3" />
-        </svg>
-      </button>
+      {/* Zone 2 & 3 Workspace Body: Docked Library Sidebar + Canvas Stage */}
+      <div className="workspace-body">
+        <NotesSidebar
+          isOpen={sidebarOpen}
+          notes={notes}
+          activeNoteId={activeNoteId}
+          storageLocation={storage.locationLabel}
+          onCreateNote={() => {
+            void handleCreateNote();
+          }}
+          onSelectNote={(id) => {
+            void handleSelectNote(id);
+          }}
+          onRenameNote={(id, title) => {
+            void handleRenameNote(id, title);
+          }}
+          onDeleteNote={(id) => {
+            void handleDeleteNote(id);
+          }}
+          onOpenShortcuts={handleOpenShortcuts}
+        />
 
+        <main className="canvas-stage">
+          <CanvasViewport
+            ref={viewportRef}
+            tool={tool}
+            inkColor={activeInkColor}
+            inkSize={activeInkSize}
+            penPressureEnabled={preferences.penPressureEnabled}
+            eraserSize={preferences.eraserSize}
+            eraserMode={preferences.eraserMode}
+            eraserMatchCursor={preferences.eraserMatchCursor}
+            background={background}
+            shortcuts={shortcuts}
+            shortcutsDisabled={settingsOpen}
+            onSelectTool={handleSelectTool}
+            onToggleToolShortcut={handleToggleToolShortcut}
+            onTelemetryChange={setTelemetry}
+            onHistoryChange={setHistory}
+            onSelectionChange={setSelection}
+            onDocumentChange={handleDocumentChange}
+          />
+
+          <SelectionActionBar
+            selection={selection}
+            shortcuts={shortcuts}
+            theme={background.theme}
+            sidebarOpen={sidebarOpen}
+            onRecolor={handleRecolorSelection}
+            onDuplicate={handleDuplicateSelection}
+            onDelete={handleDeleteSelection}
+          />
+
+          {/* Discreet Bottom-Left Active Instrument Status Chip */}
+          <div className="canvas-status-chip" aria-hidden="true">
+            {showInkOnChip && (
+              <span
+                className="status-chip-dot"
+                style={{
+                  backgroundColor: activeChipColor,
+                  opacity: tool === 'highlighter' ? 0.55 : 1,
+                }}
+              />
+            )}
+            <span>{getToolDisplayLabel(tool, telemetry.isSpacePanning)}</span>
+            {showInkOnChip && (
+              <>
+                <span className="status-chip-sep">·</span>
+                <span className="status-chip-mono">{activeInkSize}px</span>
+              </>
+            )}
+            {showEraserOnChip && (
+              <>
+                <span className="status-chip-sep">·</span>
+                <span>
+                  {preferences.eraserMode === 'area' ? 'Area' : 'Stroke'}
+                </span>
+                <span className="status-chip-sep">·</span>
+                <span className="status-chip-mono">
+                  {preferences.eraserMatchCursor
+                    ? 'Dot'
+                    : `${preferences.eraserSize}px`}
+                </span>
+              </>
+            )}
+          </div>
+
+          {/* Zone 3: Signature Bottom Sculpted Studio Ink Tray */}
+          <FloatingToolbar
+            tool={tool}
+            activeInkTool={activeInkTool}
+            inkColor={activeInkColor}
+            inkSize={activeInkSize}
+            penColor={penColor}
+            fountainColor={fountainColor}
+            highlighterColor={highlighterColor}
+            penPressureEnabled={preferences.penPressureEnabled}
+            eraserSize={preferences.eraserSize}
+            eraserMode={preferences.eraserMode}
+            eraserMatchCursor={preferences.eraserMatchCursor}
+            recentColors={recentColors}
+            background={background}
+            shortcuts={shortcuts}
+            isSpacePanning={telemetry.isSpacePanning}
+            hasContent={telemetry.strokeCount > 0 || imageCount > 0}
+            onSelectTool={handleSelectTool}
+            onSelectColor={handleSelectColor}
+            onSelectSize={handleSelectSize}
+            onTogglePenPressure={handleTogglePenPressure}
+            onChangeEraserSize={handleChangeEraserSize}
+            onChangeEraserMode={handleChangeEraserMode}
+            onToggleEraserMatchCursor={handleToggleEraserMatchCursor}
+            onChangeBackground={handleChangeBackgroundPattern}
+            onChangeTheme={handleChangePaperTheme}
+            onInsertImageFile={handleInsertImageFile}
+            onClear={handleClear}
+          />
+        </main>
+      </div>
+
+      {/* Split Two-Column Preferences Window */}
       <SettingsModal
         isOpen={settingsOpen}
+        initialTab={settingsTab}
         shortcuts={shortcuts}
+        penPressureEnabled={preferences.penPressureEnabled}
+        theme={background.theme}
+        storageLocation={storage.locationLabel}
+        onTogglePenPressure={handleTogglePenPressure}
+        onChangeTheme={handleChangePaperTheme}
         onChangeShortcuts={handleChangeShortcuts}
         onClose={() => setSettingsOpen(false)}
       />
-
-      <DebugHud telemetry={telemetry} />
-    </main>
+    </div>
   );
 }
 

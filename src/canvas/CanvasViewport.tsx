@@ -8,7 +8,7 @@ import {
 } from 'react';
 import {
   CanvasCursorOverlay,
-  ERASER_SCREEN_RADIUS_PX,
+  resolveEraserScreenRadiusPx,
 } from '../components/CanvasCursorOverlay.tsx';
 import {
   DEFAULT_CAMERA,
@@ -23,9 +23,15 @@ import {
   type RemovedEntry,
   type ReplacedEntry,
 } from './history.ts';
-import { doesEraserSegmentHitStroke } from './hitTest.ts';
+import {
+  doesEraserSegmentHitStroke,
+  splitStrokeByEraserSegment,
+} from './hitTest.ts';
 import { toSerializableImages } from './imageLoader.ts';
-import { StrokeInputFilter } from './inputFilter.ts';
+import {
+  StrokeInputFilter,
+  isActiveDrawingSample,
+} from './inputFilter.ts';
 import {
   computeProportionalScale,
   duplicateRenderImage,
@@ -47,12 +53,15 @@ import {
   type CanvasMetrics,
 } from './renderer.ts';
 import {
+  buildStrokeCenterPath2D,
   buildStrokePath2D,
   clampPressure,
   computeStrokeBounds,
   createStrokeStyle,
   hydrateRenderStroke,
   normalizePointerType,
+  resolveInputPressure,
+  resolveSimulatePressure,
   toSerializableStrokes,
 } from './stroke.ts';
 import {
@@ -66,6 +75,7 @@ import type {
   Camera,
   CanvasImageData,
   DebugTelemetry,
+  EraserMode,
   HistoryStatus,
   InkTool,
   InputPointerType,
@@ -106,6 +116,7 @@ export interface CanvasViewportHandle {
   undo: () => void;
   redo: () => void;
   clear: () => void;
+  zoomBy: (factor: number) => void;
   resetView: () => void;
 }
 
@@ -113,6 +124,10 @@ interface CanvasViewportProps {
   tool: ToolMode;
   inkColor: string;
   inkSize: number;
+  penPressureEnabled: boolean;
+  eraserSize: number;
+  eraserMode: EraserMode;
+  eraserMatchCursor: boolean;
   background: NoteBackground;
   shortcuts: ShortcutMap;
   shortcutsDisabled: boolean;
@@ -198,6 +213,10 @@ const CanvasViewportInner = forwardRef<
     tool,
     inkColor,
     inkSize,
+    penPressureEnabled,
+    eraserSize,
+    eraserMode,
+    eraserMatchCursor,
     background,
     shortcuts,
     shortcutsDisabled,
@@ -225,6 +244,14 @@ const CanvasViewportInner = forwardRef<
   inkColorRef.current = inkColor;
   const inkSizeRef = useRef<number>(inkSize);
   inkSizeRef.current = inkSize;
+  const penPressureEnabledRef = useRef<boolean>(penPressureEnabled);
+  penPressureEnabledRef.current = penPressureEnabled;
+  const eraserSizeRef = useRef<number>(eraserSize);
+  eraserSizeRef.current = eraserSize;
+  const eraserModeRef = useRef<EraserMode>(eraserMode);
+  eraserModeRef.current = eraserMode;
+  const eraserMatchCursorRef = useRef<boolean>(eraserMatchCursor);
+  eraserMatchCursorRef.current = eraserMatchCursor;
   const backgroundRef = useRef<NoteBackground>(background);
   backgroundRef.current = background;
   const shortcutsRef = useRef<ShortcutMap>(shortcuts);
@@ -262,26 +289,32 @@ const CanvasViewportInner = forwardRef<
     left: 0,
     top: 0,
   });
+  // Cached exact physical pixel dimensions from ResizeObserver devicePixelContentBoxSize
+  const lastDeviceBoxRef = useRef<{ width: number; height: number } | null>(null);
 
   // Active interaction refs
   const interactionModeRef = useRef<InteractionMode>('idle');
   const activePointerIdRef = useRef<number | null>(null);
   const activePointerTypeRef = useRef<InputPointerType>('mouse');
   const activeInkToolRef = useRef<InkTool>('pen');
+  const activeSimulatePressureRef = useRef<boolean>(false);
+  const activeUseHardwarePressureRef = useRef<boolean>(true);
   const activeStrokeStyleRef = useRef<StrokeStyle>(
-    createStrokeStyle('pen', inkColor, inkSize),
+    createStrokeStyle('pen', inkColor, inkSize, penPressureEnabled),
   );
   const activePointsRef = useRef<StrokePoint[]>([]);
   const inputFilterRef = useRef<StrokeInputFilter>(new StrokeInputFilter());
   const activeLayerHasContentRef = useRef<boolean>(false);
-  const strokeUsesRawUpdateRef = useRef<boolean>(false);
   const lastPanScreenRef = useRef<Point2D>({ x: 0, y: 0 });
   const isSpacePressedRef = useRef<boolean>(false);
 
-  // Eraser swipe batching refs
+  // Eraser swipe batching refs (supports both Stroke Eraser and Area/Precision split)
   const lastEraserWorldRef = useRef<Point2D | null>(null);
-  const preEraseIndicesRef = useRef<Map<string, number>>(new Map());
-  const erasedThisSwipeRef = useRef<RemovedEntry<RenderStroke>[]>([]);
+  const preEraseIndicesRef = useRef<Map<string, RemovedEntry<RenderStroke>>>(
+    new Map(),
+  );
+  const erasedOriginalIdsRef = useRef<Set<string>>(new Set());
+  const replacementOriginMapRef = useRef<Map<string, string>>(new Map());
 
   // Lasso & Selection refs
   const lassoPointsRef = useRef<Point2D[]>([]);
@@ -320,6 +353,7 @@ const CanvasViewportInner = forwardRef<
   const scheduleFrameRef = useRef<() => void>(() => {});
   const performUndoRef = useRef<() => void>(() => {});
   const performRedoRef = useRef<() => void>(() => {});
+  const performZoomByRef = useRef<(factor: number) => void>(() => {});
   const duplicateSelectionRef = useRef<() => void>(() => {});
   const deleteSelectionRef = useRef<() => void>(() => {});
   const recolorSelectionRef = useRef<(color: string) => void>(() => {});
@@ -478,6 +512,9 @@ const CanvasViewportInner = forwardRef<
         updateTelemetryRefValues({ strokeCount: 0 });
         scheduleFrameRef.current();
       },
+      zoomBy(factor: number) {
+        performZoomByRef.current(factor);
+      },
       resetView() {
         cameraRef.current = DEFAULT_CAMERA;
         baseDirtyRef.current = true;
@@ -612,6 +649,12 @@ const CanvasViewportInner = forwardRef<
               activePointerTypeRef.current,
               activeStrokeStyleRef.current,
               false,
+              activeSimulatePressureRef.current,
+              activeInkToolRef.current,
+            ),
+            centerPath2d: buildStrokeCenterPath2D(
+              activePointsRef.current,
+              activeInkToolRef.current,
             ),
           };
         }
@@ -895,17 +938,32 @@ const CanvasViewportInner = forwardRef<
       const cssHeight = Math.max(1, rect.height);
       const dpr = window.devicePixelRatio || 1;
       const devBox = entry?.devicePixelContentBoxSize?.[0];
+      if (devBox && devBox.inlineSize > 0 && devBox.blockSize > 0) {
+        lastDeviceBoxRef.current = {
+          width: devBox.inlineSize,
+          height: devBox.blockSize,
+        };
+      }
 
+      const cachedBox = lastDeviceBoxRef.current;
       const backing = computeBackingStoreSize(
         cssWidth,
         cssHeight,
         dpr,
-        devBox?.inlineSize,
-        devBox?.blockSize,
+        cachedBox?.width,
+        cachedBox?.height,
       );
 
-      resizeCanvasToPhysicalSize(baseCanvas, backing.width, backing.height);
-      resizeCanvasToPhysicalSize(activeCanvas, backing.width, backing.height);
+      const baseResized = resizeCanvasToPhysicalSize(
+        baseCanvas,
+        backing.width,
+        backing.height,
+      );
+      const activeResized = resizeCanvasToPhysicalSize(
+        activeCanvas,
+        backing.width,
+        backing.height,
+      );
 
       containerRectRef.current = { left: rect.left, top: rect.top };
       metricsRef.current = {
@@ -925,7 +983,19 @@ const CanvasViewportInner = forwardRef<
       ) {
         selectionUiDirtyRef.current = true;
       }
-      scheduleFrame();
+
+      // Repaint synchronously right after canvas backing-store resize so the compositor
+      // never displays a freshly cleared black `{ alpha: false }` frame during sidebar
+      // open/close transitions or window resizing.
+      if (baseResized || activeResized) {
+        if (rafIdRef.current !== null) {
+          window.cancelAnimationFrame(rafIdRef.current);
+          rafIdRef.current = null;
+        }
+        flushFrame();
+      } else {
+        scheduleFrame();
+      }
     };
 
     const scheduleZoomSettleRedraw = () => {
@@ -937,6 +1007,31 @@ const CanvasViewportInner = forwardRef<
         zoomSettleTimerRef.current = null;
         syncCanvasSizes();
       }, 120);
+    };
+
+    performZoomByRef.current = (factor: number) => {
+      const { cssWidth, cssHeight } = metricsRef.current;
+      const center = { x: cssWidth / 2, y: cssHeight / 2 };
+      cameraRef.current = zoomAtPoint(
+        cameraRef.current,
+        center,
+        cameraRef.current.zoom * factor,
+      );
+      baseDirtyRef.current = true;
+      if (activeLayerHasContentRef.current) {
+        activeDirtyRef.current = true;
+      }
+      if (
+        selectedStrokeIdsRef.current.size > 0 ||
+        selectedImageIdsRef.current.size > 0
+      ) {
+        selectionUiDirtyRef.current = true;
+      }
+      updateTelemetryRefValues({
+        zoomPercent: Math.round(cameraRef.current.zoom * 100),
+      });
+      scheduleFrame();
+      scheduleZoomSettleRedraw();
     };
 
     syncCanvasSizes();
@@ -978,33 +1073,73 @@ const CanvasViewportInner = forwardRef<
         return false;
       }
 
-      const worldRadius = ERASER_SCREEN_RADIUS_PX / cameraRef.current.zoom;
-      let removedAny = false;
+      const screenRadius = resolveEraserScreenRadiusPx(
+        eraserSizeRef.current,
+        eraserMatchCursorRef.current,
+      );
+      const worldRadius = screenRadius / cameraRef.current.zoom;
+      const mode = eraserModeRef.current;
+      let mutatedAny = false;
 
-      for (let i = strokes.length - 1; i >= 0; i -= 1) {
-        const stroke = strokes[i];
-        if (!stroke) continue;
-        if (doesEraserSegmentHitStroke(stroke, segA, segB, worldRadius)) {
-          strokes.splice(i, 1);
-          const originalIndex = preEraseIndicesRef.current.get(stroke.id) ?? i;
-          erasedThisSwipeRef.current.push({ index: originalIndex, item: stroke });
-          removedAny = true;
+      if (mode === 'stroke') {
+        for (let i = strokes.length - 1; i >= 0; i -= 1) {
+          const stroke = strokes[i];
+          if (!stroke) continue;
+          if (doesEraserSegmentHitStroke(stroke, segA, segB, worldRadius)) {
+            strokes.splice(i, 1);
+            const rootId =
+              replacementOriginMapRef.current.get(stroke.id) ?? stroke.id;
+            erasedOriginalIdsRef.current.add(rootId);
+            mutatedAny = true;
+          }
+        }
+      } else {
+        for (let i = strokes.length - 1; i >= 0; i -= 1) {
+          const stroke = strokes[i];
+          if (!stroke) continue;
+          const fragments = splitStrokeByEraserSegment(
+            stroke,
+            segA,
+            segB,
+            worldRadius,
+            () => createItemId('stroke'),
+          );
+          if (fragments === null) {
+            continue;
+          }
+          const rootId =
+            replacementOriginMapRef.current.get(stroke.id) ?? stroke.id;
+          erasedOriginalIdsRef.current.add(rootId);
+          for (let f = 0; f < fragments.length; f += 1) {
+            const frag = fragments[f];
+            if (frag) {
+              replacementOriginMapRef.current.set(frag.id, rootId);
+            }
+          }
+          strokes.splice(i, 1, ...fragments);
+          mutatedAny = true;
         }
       }
 
-      if (removedAny) {
+      if (mutatedAny) {
         baseDirtyRef.current = true;
         updateTelemetryRefValues({ strokeCount: strokes.length });
         scheduleFrame();
       }
 
-      return removedAny;
+      return mutatedAny;
     };
 
     const appendStrokeSamples = (
-      samples: readonly PointerEvent[],
+      parentEvent: PointerEvent,
       source: PointerEventSource,
     ) => {
+      // Ignore hover/lifted pointer moves where no button or stylus tip is pressed
+      if (parentEvent.buttons === 0) {
+        return;
+      }
+
+      const samples = getCoalescedSamples(parentEvent);
       const { left, top } = containerRectRef.current;
       const camera = cameraRef.current;
       const points = activePointsRef.current;
@@ -1016,6 +1151,22 @@ const CanvasViewportInner = forwardRef<
         const sample = samples[i];
         if (!sample) continue;
 
+        // Fall back to parentEvent.buttons when a browser's coalesced sub-event omits buttons
+        const effectiveButtons =
+          sample.buttons !== 0 ? sample.buttons : parentEvent.buttons;
+
+        // Drop lift-off/hover samples (buttons === 0 or pen pressure === 0)
+        if (
+          !isActiveDrawingSample(
+            activePointerTypeRef.current,
+            effectiveButtons,
+            sample.pressure,
+            activeUseHardwarePressureRef.current,
+          )
+        ) {
+          continue;
+        }
+
         const world = screenToWorld(
           {
             x: sample.clientX - left,
@@ -1023,12 +1174,16 @@ const CanvasViewportInner = forwardRef<
           },
           camera,
         );
-        const pressure = clampPressure(sample.pressure);
+        const pressure = resolveInputPressure(
+          sample.pressure,
+          activeUseHardwarePressureRef.current,
+        );
         latestPressure = pressure;
 
         const filtered = filter.push(
           { x: world.x, y: world.y, pressure },
           camera.zoom,
+          sample.timeStamp,
         );
         if (filtered) {
           points.push(filtered);
@@ -1163,7 +1318,6 @@ const CanvasViewportInner = forwardRef<
       const mode = interactionModeRef.current;
       interactionModeRef.current = 'idle';
       activePointerIdRef.current = null;
-      strokeUsesRawUpdateRef.current = false;
       setIsPointerPressed(false);
 
       // Keep cursor overlay positioned cleanly at lift-off point
@@ -1208,19 +1362,42 @@ const CanvasViewportInner = forwardRef<
 
       if (mode === 'erasing') {
         lastEraserWorldRef.current = null;
-        preEraseIndicesRef.current.clear();
+        const dirtyOriginalIds = erasedOriginalIdsRef.current;
+        const preEraseMap = preEraseIndicesRef.current;
+        const replacementMap = replacementOriginMapRef.current;
 
-        if (erasedThisSwipeRef.current.length > 0) {
-          const sortedRemoved = erasedThisSwipeRef.current
-            .slice()
-            .sort((a, b) => a.index - b.index);
-          erasedThisSwipeRef.current = [];
+        if (dirtyOriginalIds.size > 0) {
+          const removed: RemovedEntry<RenderStroke>[] = [];
+          for (const rootId of dirtyOriginalIds) {
+            const entry = preEraseMap.get(rootId);
+            if (entry) {
+              removed.push(entry);
+            }
+          }
+          removed.sort((a, b) => a.index - b.index);
+
+          const added: RemovedEntry<RenderStroke>[] = [];
+          const strokes = strokesRef.current;
+          for (let i = 0; i < strokes.length; i += 1) {
+            const s = strokes[i];
+            if (!s) continue;
+            const originId = replacementMap.get(s.id);
+            if (originId && dirtyOriginalIds.has(originId)) {
+              added.push({ index: i, item: s });
+            }
+          }
+
           historyRef.current.push({
             type: 'erase-strokes',
-            removed: sortedRemoved,
+            removed,
+            added: added.length > 0 ? added : undefined,
           });
           emitDocumentChanged();
         }
+
+        erasedOriginalIdsRef.current = new Set();
+        preEraseIndicesRef.current.clear();
+        replacementOriginMapRef.current.clear();
 
         updateTelemetryRefValues({
           pointerType: normalizePointerType(event.pointerType),
@@ -1233,16 +1410,32 @@ const CanvasViewportInner = forwardRef<
       if (mode === 'drawing') {
         const points = activePointsRef.current;
 
-        if (!isCancel && points.length > 0) {
+        // Never append a new point on pointerup when the pointer is already lifted
+        // (buttons === 0 or pressure <= 0); just commit the stroke with last: true.
+        if (
+          !isCancel &&
+          points.length > 0 &&
+          event.buttons !== 0 &&
+          event.pressure > 0
+        ) {
           const local = getLocalPoint(event);
           const world = screenToWorld(local, cameraRef.current);
           const finalPt = inputFilterRef.current.finish(
             {
               x: world.x,
               y: world.y,
-              pressure: clampPressure(event.pressure),
+              pressure: resolveInputPressure(
+                event.pressure,
+                activeUseHardwarePressureRef.current,
+              ),
             },
             cameraRef.current.zoom,
+            {
+              isPen:
+                activePointerTypeRef.current === 'pen' &&
+                activeUseHardwarePressureRef.current,
+              buttons: event.buttons,
+            },
           );
           if (finalPt) {
             points.push(finalPt);
@@ -1254,10 +1447,12 @@ const CanvasViewportInner = forwardRef<
           const pointerType = activePointerTypeRef.current;
           const inkTool = activeInkToolRef.current;
           const style = activeStrokeStyleRef.current;
+          const simulatePressure = activeSimulatePressureRef.current;
           const committedStroke: RenderStroke = {
             id: createItemId('stroke'),
             tool: inkTool,
             pointerType,
+            simulatePressure,
             style,
             points: frozenPoints,
             bounds: computeStrokeBounds(
@@ -1265,7 +1460,15 @@ const CanvasViewportInner = forwardRef<
               Math.max(8, style.size * 1.6),
             ),
             createdAt: Date.now(),
-            path2d: buildStrokePath2D(frozenPoints, pointerType, style, true),
+            path2d: buildStrokePath2D(
+              frozenPoints,
+              pointerType,
+              style,
+              true,
+              simulatePressure,
+              inkTool,
+            ),
+            centerPath2d: buildStrokeCenterPath2D(frozenPoints, inkTool),
           };
 
           strokesRef.current.push(committedStroke);
@@ -1289,6 +1492,10 @@ const CanvasViewportInner = forwardRef<
     };
 
     const handlePointerDown = (event: PointerEvent) => {
+      // Refresh stage offset once per press so sidebar docking transitions stay pixel-exact
+      const rect = container.getBoundingClientRect();
+      containerRectRef.current = { left: rect.left, top: rect.top };
+
       // Immediately update overlay cursor position & keep visible when pen touches tablet
       positionCursorOverlay(event.clientX, event.clientY);
 
@@ -1395,17 +1602,17 @@ const CanvasViewportInner = forwardRef<
         interactionModeRef.current = 'erasing';
         activePointerIdRef.current = event.pointerId;
         activePointerTypeRef.current = pointerType;
-        strokeUsesRawUpdateRef.current = false;
 
-        const indexMap = new Map<string, number>();
+        const indexMap = new Map<string, RemovedEntry<RenderStroke>>();
         for (let i = 0; i < strokesRef.current.length; i += 1) {
           const stroke = strokesRef.current[i];
           if (stroke) {
-            indexMap.set(stroke.id, i);
+            indexMap.set(stroke.id, { index: i, item: stroke });
           }
         }
         preEraseIndicesRef.current = indexMap;
-        erasedThisSwipeRef.current = [];
+        erasedOriginalIdsRef.current = new Set();
+        replacementOriginMapRef.current.clear();
 
         const world = screenToWorld(local, cameraRef.current);
         lastEraserWorldRef.current = world;
@@ -1413,28 +1620,44 @@ const CanvasViewportInner = forwardRef<
         return;
       }
 
-      // Start a new Pen or Highlighter stroke
+      // Start a new Pen, Fountain Pen, or Highlighter stroke
       const inkTool: InkTool =
-        toolRef.current === 'highlighter' ? 'highlighter' : 'pen';
+        toolRef.current === 'highlighter'
+          ? 'highlighter'
+          : toolRef.current === 'fountain'
+            ? 'fountain'
+            : 'pen';
+      const useHardwarePressure = penPressureEnabledRef.current;
       const style = createStrokeStyle(
         inkTool,
         inkColorRef.current,
         inkSizeRef.current,
+        useHardwarePressure,
+      );
+      const simulatePressure = resolveSimulatePressure(
+        inkTool,
+        pointerType,
+        useHardwarePressure,
       );
 
       interactionModeRef.current = 'drawing';
       activePointerIdRef.current = event.pointerId;
       activePointerTypeRef.current = pointerType;
       activeInkToolRef.current = inkTool;
+      activeSimulatePressureRef.current = simulatePressure;
+      activeUseHardwarePressureRef.current = useHardwarePressure;
       activeStrokeStyleRef.current = style;
-      strokeUsesRawUpdateRef.current = false;
 
       const world = screenToWorld(local, cameraRef.current);
-      const startPt = inputFilterRef.current.reset({
-        x: world.x,
-        y: world.y,
-        pressure,
-      });
+      const startPt = inputFilterRef.current.reset(
+        {
+          x: world.x,
+          y: world.y,
+          pressure: resolveInputPressure(event.pressure, useHardwarePressure),
+        },
+        inkTool,
+        event.timeStamp,
+      );
       activePointsRef.current = [startPt];
       activeDirtyRef.current = true;
       scheduleFrame();
@@ -1445,19 +1668,10 @@ const CanvasViewportInner = forwardRef<
         return;
       }
 
-      // Keep SVG overlay cursor locked to stylus at raw hardware polling rate
+      // Keep SVG overlay cursor locked to stylus at raw hardware polling rate.
+      // Stroke & eraser samples are ingested strictly via pointermove.getCoalescedEvents()
+      // so every 200-400Hz hardware buffer sample is captured consistently on Windows Ink.
       positionCursorOverlay(event.clientX, event.clientY);
-
-      if (interactionModeRef.current === 'drawing') {
-        strokeUsesRawUpdateRef.current = true;
-        appendStrokeSamples(getCoalescedSamples(event), 'raw');
-        return;
-      }
-
-      if (interactionModeRef.current === 'erasing') {
-        strokeUsesRawUpdateRef.current = true;
-        processEraserSamples(getCoalescedSamples(event), 'raw');
-      }
     };
 
     const handlePointerMove = (event: PointerEvent) => {
@@ -1549,17 +1763,11 @@ const CanvasViewportInner = forwardRef<
       }
 
       if (mode === 'drawing' && event.pointerId === activePointerIdRef.current) {
-        if (strokeUsesRawUpdateRef.current) {
-          return;
-        }
-        appendStrokeSamples(getCoalescedSamples(event), 'move');
+        appendStrokeSamples(event, 'move');
         return;
       }
 
       if (mode === 'erasing' && event.pointerId === activePointerIdRef.current) {
-        if (strokeUsesRawUpdateRef.current) {
-          return;
-        }
         processEraserSamples(getCoalescedSamples(event), 'move');
         return;
       }
@@ -1805,6 +2013,9 @@ const CanvasViewportInner = forwardRef<
         if (matchesShortcut(event, map['tool.pen'])) {
           event.preventDefault();
           onToggleToolShortcutRef.current('pen');
+        } else if (matchesShortcut(event, map['tool.fountain'])) {
+          event.preventDefault();
+          onToggleToolShortcutRef.current('fountain');
         } else if (matchesShortcut(event, map['tool.highlighter'])) {
           event.preventDefault();
           onToggleToolShortcutRef.current('highlighter');
@@ -1918,6 +2129,8 @@ const CanvasViewportInner = forwardRef<
       <CanvasCursorOverlay
         ref={cursorOverlayRef}
         tool={effectiveCursorTool}
+        eraserSize={eraserSize}
+        eraserMatchCursor={eraserMatchCursor}
         isPressed={isPointerPressed || isPanning}
         hiddenByMode={!useCustomOverlayCursor}
       />

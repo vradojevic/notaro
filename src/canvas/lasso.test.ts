@@ -18,6 +18,7 @@ function makeStroke(id: string, xs: number[], ys: number[]): StrokeData {
     id,
     tool: 'pen',
     pointerType: 'pen',
+    simulatePressure: false,
     style: DEFAULT_PEN_STYLE,
     points,
     bounds: computeStrokeBounds(points, 8),

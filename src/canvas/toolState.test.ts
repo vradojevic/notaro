@@ -13,12 +13,28 @@ describe('toolState lastWritingTool toggle behavior', () => {
     const lasso = toggleToolByShortcut(pan, 'lasso');
     expect(lasso).toEqual({ tool: 'lasso', lastWritingTool: 'pen' });
 
-    // Toggling off lasso returns to pen, NOT pan
     const backToWriting = toggleToolByShortcut(lasso, 'lasso');
     expect(backToWriting).toEqual({ tool: 'pen', lastWritingTool: 'pen' });
   });
 
-  it('preserves highlighter as lastWritingTool through pan, eraser, and lasso', () => {
+  it('preserves fountain pen as lastWritingTool through pan, eraser, and lasso', () => {
+    const fountain = toggleToolByShortcut(INITIAL_TOOL_STATE, 'fountain');
+    expect(fountain).toEqual({ tool: 'fountain', lastWritingTool: 'fountain' });
+
+    const pan = toggleToolByShortcut(fountain, 'pan');
+    expect(pan).toEqual({ tool: 'pan', lastWritingTool: 'fountain' });
+
+    const lasso = toggleToolByShortcut(pan, 'lasso');
+    expect(lasso).toEqual({ tool: 'lasso', lastWritingTool: 'fountain' });
+
+    const backToFountain = toggleToolByShortcut(lasso, 'lasso');
+    expect(backToFountain).toEqual({
+      tool: 'fountain',
+      lastWritingTool: 'fountain',
+    });
+  });
+
+  it('preserves highlighter as lastWritingTool through pan and eraser', () => {
     const hl = selectToolState(INITIAL_TOOL_STATE, 'highlighter');
     expect(hl).toEqual({ tool: 'highlighter', lastWritingTool: 'highlighter' });
 
@@ -39,8 +55,10 @@ describe('toolState lastWritingTool toggle behavior', () => {
     const pen = INITIAL_TOOL_STATE;
     expect(toggleToolByShortcut(pen, 'pen')).toBe(pen);
 
-    const hl = toggleToolByShortcut(pen, 'highlighter');
-    expect(hl).toEqual({ tool: 'highlighter', lastWritingTool: 'highlighter' });
+    const fountain = toggleToolByShortcut(pen, 'fountain');
+    expect(toggleToolByShortcut(fountain, 'fountain')).toBe(fountain);
+
+    const hl = toggleToolByShortcut(fountain, 'highlighter');
     expect(toggleToolByShortcut(hl, 'highlighter')).toBe(hl);
   });
 });

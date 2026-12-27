@@ -26,9 +26,17 @@ export type InputPointerType = 'pen' | 'mouse' | 'touch' | 'unknown';
 
 export type PointerEventSource = 'raw' | 'move' | 'idle';
 
-export type InkTool = 'pen' | 'highlighter';
+export type InkTool = 'pen' | 'fountain' | 'highlighter';
 
-export type ToolMode = 'pen' | 'highlighter' | 'eraser' | 'lasso' | 'pan';
+export type EraserMode = 'stroke' | 'area';
+
+export type ToolMode =
+  | 'pen'
+  | 'fountain'
+  | 'highlighter'
+  | 'eraser'
+  | 'lasso'
+  | 'pan';
 
 export type CanvasBackground =
   | 'blank'
@@ -54,12 +62,14 @@ export interface StrokeStyle {
 
 /**
  * Pure serializable stroke representation in world coordinates.
- * Persisted directly inside each note's JSON file in Documents/Notaro/.
+ * Stores its own resolved `simulatePressure` and `style.thinning` so toggling
+ * the Pen Pressure setting later never mutates previously drawn strokes.
  */
 export interface StrokeData {
   readonly id: string;
   readonly tool: InkTool;
   readonly pointerType: InputPointerType;
+  readonly simulatePressure: boolean;
   readonly style: StrokeStyle;
   readonly points: readonly StrokePoint[];
   readonly bounds: BoundingBox;
@@ -67,10 +77,14 @@ export interface StrokeData {
 }
 
 /**
- * Runtime renderable stroke with a cached world-space Path2D outline.
+ * Runtime renderable stroke with cached world-space Path2D geometry:
+ * - `path2d`: exact variable-width bi-tangent capsule union for crisp normal/zoomed-in rendering.
+ * - `centerPath2d`: continuous C1 quadratic Bezier centerline for smooth pre-filtered
+ *   anti-aliasing when zoomed out below sub-pixel screen widths.
  */
 export interface RenderStroke extends StrokeData {
   readonly path2d: Path2D;
+  readonly centerPath2d: Path2D;
 }
 
 export type ImageMimeType = 'image/png' | 'image/jpeg' | 'image/webp';
@@ -104,6 +118,7 @@ export interface ActiveStrokePreview {
   readonly tool: InkTool;
   readonly style: StrokeStyle;
   readonly path2d: Path2D;
+  readonly centerPath2d: Path2D;
 }
 
 export type ResizeHandle = 'nw' | 'ne' | 'sw' | 'se';

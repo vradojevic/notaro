@@ -17,7 +17,11 @@ export interface CanvasStateRef<S, I> {
 
 export type CanvasHistoryCommand<S, I> =
   | { readonly type: 'add-stroke'; readonly stroke: S }
-  | { readonly type: 'erase-strokes'; readonly removed: readonly RemovedEntry<S>[] }
+  | {
+      readonly type: 'erase-strokes';
+      readonly removed: readonly RemovedEntry<S>[];
+      readonly added?: readonly RemovedEntry<S>[];
+    }
   | { readonly type: 'add-image'; readonly image: I }
   | {
       readonly type: 'delete-selection';
@@ -140,6 +144,12 @@ export class CanvasHistory<
         break;
       }
       case 'erase-strokes': {
+        if (command.added && command.added.length > 0) {
+          removeByIds(
+            state.strokes,
+            new Set(command.added.map((entry) => entry.item.id)),
+          );
+        }
         restoreRemovedEntries(state.strokes, command.removed);
         break;
       }
@@ -201,6 +211,9 @@ export class CanvasHistory<
           state.strokes,
           new Set(command.removed.map((entry) => entry.item.id)),
         );
+        if (command.added && command.added.length > 0) {
+          restoreRemovedEntries(state.strokes, command.added);
+        }
         break;
       }
       case 'add-image': {

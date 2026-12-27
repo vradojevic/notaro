@@ -1,5 +1,9 @@
 import { boundsIntersect, worldToScreen } from './camera.ts';
-import { buildStrokePath2D, computeStrokeBounds } from './stroke.ts';
+import {
+  buildStrokeCenterPath2D,
+  buildStrokePath2D,
+  computeStrokeBounds,
+} from './stroke.ts';
 import type {
   BoundingBox,
   Camera,
@@ -407,7 +411,7 @@ export function transformRenderStroke(
   anchorX: number,
   anchorY: number,
 ): RenderStroke {
-  const { path2d: _old, ...data } = stroke;
+  const { path2d: _old, centerPath2d: _oldCenter, ...data } = stroke;
   const transformed = transformStrokeData(data, dx, dy, scale, anchorX, anchorY);
   return {
     ...transformed,
@@ -416,6 +420,12 @@ export function transformRenderStroke(
       transformed.pointerType,
       transformed.style,
       true,
+      transformed.simulatePressure,
+      transformed.tool,
+    ),
+    centerPath2d: buildStrokeCenterPath2D(
+      transformed.points,
+      transformed.tool,
     ),
   };
 }

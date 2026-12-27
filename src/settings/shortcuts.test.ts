@@ -74,5 +74,6 @@ describe('customizable keyboard shortcuts', () => {
     const reloaded = loadShortcuts(store);
     expect(reloaded['tool.pan']).toBe('V');
     expect(reloaded['tool.pen']).toBe('P');
+    expect(reloaded['tool.fountain']).toBe('F');
   });
 });

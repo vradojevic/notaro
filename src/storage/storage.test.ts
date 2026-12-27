@@ -43,6 +43,7 @@ describe('note storage serialization, images, and CRUD', () => {
           id: 'st-1',
           tool: 'highlighter' as const,
           pointerType: 'pen' as const,
+          simulatePressure: false,
           style: {
             color: '#eab308',
             size: 22,
@@ -57,6 +58,26 @@ describe('note storage serialization, images, and CRUD', () => {
           ],
           bounds: { minX: -20, minY: -10, maxX: 80, maxY: 50 },
           createdAt: 1700000000000,
+        },
+        {
+          id: 'st-2',
+          tool: 'fountain' as const,
+          pointerType: 'pen' as const,
+          simulatePressure: true,
+          style: {
+            color: '#18181b',
+            size: 5,
+            opacity: 1,
+            thinning: 0.65,
+            smoothing: 0.72,
+            streamline: 0.56,
+          },
+          points: [
+            { x: 0, y: 0, pressure: 0.5 },
+            { x: 40, y: 10, pressure: 0.5 },
+          ],
+          bounds: { minX: -10, minY: -10, maxX: 50, maxY: 20 },
+          createdAt: 1700000000100,
         },
       ],
       images: [
@@ -85,25 +106,38 @@ describe('note storage serialization, images, and CRUD', () => {
       pattern: 'ruled-lines',
       theme: 'dark',
     });
-    expect(parsed?.strokes).toHaveLength(1);
+    expect(parsed?.strokes).toHaveLength(2);
+    expect(parsed?.strokes[1]?.tool).toBe('fountain');
+    expect(parsed?.strokes[1]?.simulatePressure).toBe(true);
     expect(parsed?.images).toHaveLength(1);
     expect(parsed?.images[0]?.assetFile).toBe('img-1.png');
     expect(parsed?.images[0]?.width).toBe(320);
   });
 
-  it('remains backward-compatible with Phase 2 JSON notes omitting images', () => {
+  it('remains backward-compatible with legacy JSON notes omitting images and simulatePressure', () => {
     const legacyJson = JSON.stringify({
       id: 'legacy-1',
       title: 'Old Note',
       createdAt: 100,
       updatedAt: 200,
       background: { pattern: 'dot-grid', theme: 'light' },
-      strokes: [],
+      strokes: [
+        {
+          id: 'legacy-st',
+          tool: 'pen',
+          pointerType: 'pen',
+          style: { color: '#18181b', size: 4, opacity: 1, thinning: 0.55, smoothing: 0.68, streamline: 0.52 },
+          points: [{ x: 1, y: 2, pressure: 0.5 }],
+          bounds: { minX: -7, minY: -6, maxX: 9, maxY: 10 },
+          createdAt: 100,
+        },
+      ],
     });
 
     const parsed = parseNoteDocument(legacyJson);
     expect(parsed).not.toBeNull();
     expect(parsed?.images).toEqual([]);
+    expect(parsed?.strokes[0]?.simulatePressure).toBe(false);
   });
 
   it('rejects malformed JSON safely', () => {

@@ -109,4 +109,33 @@ describe('CanvasHistory unified undo/redo stack', () => {
     expect(state.strokes).toEqual([s1]);
     expect(state.images).toEqual([img1]);
   });
+
+  it('undoes and redoes partial area-eraser splits with exact stroke order', () => {
+    const history = new CanvasHistory<DummyStroke, DummyImage>();
+    const a = { id: 'a', color: '#000', x: 0 };
+    const b = { id: 'b', color: '#000', x: 10 };
+    const c = { id: 'c', color: '#000', x: 20 };
+    const bLeft = { id: 'b-left', color: '#000', x: 8 };
+    const bRight = { id: 'b-right', color: '#000', x: 12 };
+
+    // Post-swipe state: 'a' fully erased, 'b' split into [bLeft, bRight], 'c' untouched
+    const state = { strokes: [bLeft, bRight, c], images: [] as DummyImage[] };
+    history.push({
+      type: 'erase-strokes',
+      removed: [
+        { index: 0, item: a },
+        { index: 1, item: b },
+      ],
+      added: [
+        { index: 0, item: bLeft },
+        { index: 1, item: bRight },
+      ],
+    });
+
+    expect(history.undo(state)).toBe(true);
+    expect(state.strokes).toEqual([a, b, c]);
+
+    expect(history.redo(state)).toBe(true);
+    expect(state.strokes).toEqual([bLeft, bRight, c]);
+  });
 });

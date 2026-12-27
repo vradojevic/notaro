@@ -7,14 +7,12 @@ interface NotesSidebarProps {
   isOpen: boolean;
   notes: readonly NoteSummary[];
   activeNoteId: string;
-  activeNoteTitle: string;
-  saveStatus: SaveStatus;
   storageLocation: string;
-  onToggle: () => void;
   onCreateNote: () => void;
   onSelectNote: (id: string) => void;
   onRenameNote: (id: string, nextTitle: string) => void;
   onDeleteNote: (id: string) => void;
+  onOpenShortcuts: () => void;
 }
 
 function formatUpdatedAt(timestamp: number): string {
@@ -39,14 +37,12 @@ export const NotesSidebar = memo(function NotesSidebar({
   isOpen,
   notes,
   activeNoteId,
-  activeNoteTitle,
-  saveStatus,
   storageLocation,
-  onToggle,
   onCreateNote,
   onSelectNote,
   onRenameNote,
   onDeleteNote,
+  onOpenShortcuts,
 }: NotesSidebarProps) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftTitle, setDraftTitle] = useState('');
@@ -80,223 +76,210 @@ export const NotesSidebar = memo(function NotesSidebar({
     setDraftTitle('');
   };
 
-  if (!isOpen) {
-    return (
-      <button
-        type="button"
-        className="sidebar-toggle-pill"
-        title="Open notes sidebar"
-        onClick={(e) => {
-          onToggle();
-          e.currentTarget.blur();
-        }}
-      >
-        <svg
-          className="toolbar-icon"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.9"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          aria-hidden="true"
-        >
-          <rect x="3" y="3" width="18" height="18" rx="2" />
-          <path d="M9 3v18" />
-        </svg>
-        <span className="sidebar-toggle-title">{activeNoteTitle}</span>
-        <span
-          className={`save-dot is-${saveStatus}`}
-          title={saveStatus === 'saving' ? 'Saving...' : 'Saved'}
-        />
-      </button>
-    );
-  }
-
   return (
-    <aside className="notes-sidebar" aria-label="Notes list">
-      <div className="sidebar-header">
-        <div className="sidebar-brand">
-          <span className="sidebar-brand-title">Notaro</span>
-          <span className="sidebar-count">{notes.length}</span>
-        </div>
+    <aside
+      className={`library-sidebar${isOpen ? ' is-open' : ''}`}
+      aria-label="Library"
+      aria-hidden={!isOpen}
+    >
+      <div className="library-sidebar-inner">
+        <div className="library-header">
+          <div className="library-heading">
+            <span className="library-label">Library</span>
+            <span className="library-count">{notes.length}</span>
+          </div>
 
-        <button
-          type="button"
-          className="sidebar-icon-btn"
-          title="Collapse sidebar"
-          aria-label="Collapse sidebar"
-          onClick={(e) => {
-            onToggle();
-            e.currentTarget.blur();
-          }}
-        >
-          <svg
-            className="toolbar-icon"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.9"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            aria-hidden="true"
+          <button
+            type="button"
+            className="library-new-btn"
+            tabIndex={isOpen ? 0 : -1}
+            onClick={(e) => {
+              onCreateNote();
+              e.currentTarget.blur();
+            }}
           >
-            <path d="m11 17-5-5 5-5" />
-            <path d="m18 17-5-5 5-5" />
-          </svg>
-        </button>
-      </div>
-
-      <button
-        type="button"
-        className="sidebar-new-btn"
-        onClick={(e) => {
-          onCreateNote();
-          e.currentTarget.blur();
-        }}
-      >
-        <svg
-          className="toolbar-icon"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="2"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          aria-hidden="true"
-        >
-          <path d="M12 5v14" />
-          <path d="M5 12h14" />
-        </svg>
-        <span>New Note</span>
-      </button>
-
-      <ul className="sidebar-list">
-        {notes.map((note) => {
-          const isActive = note.id === activeNoteId;
-          const isEditing = editingId === note.id;
-
-          return (
-            <li
-              key={note.id}
-              className={`sidebar-item${isActive ? ' is-active' : ''}`}
+            <svg
+              className="library-plus-icon"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
             >
-              {isEditing ? (
-                <input
-                  ref={inputRef}
-                  type="text"
-                  className="sidebar-rename-input"
-                  value={draftTitle}
-                  aria-label="Rename note"
-                  onChange={(e) => setDraftTitle(e.target.value)}
-                  onBlur={commitRename}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      commitRename();
-                    } else if (e.key === 'Escape') {
-                      e.preventDefault();
-                      cancelRename();
-                    }
-                  }}
-                />
-              ) : (
-                <div
-                  className="sidebar-item-main"
-                  role="button"
-                  tabIndex={0}
-                  onClick={() => onSelectNote(note.id)}
-                  onDoubleClick={() => startRename(note)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      onSelectNote(note.id);
-                    }
-                  }}
-                >
-                  <div className="sidebar-item-title">{note.title}</div>
-                  <div className="sidebar-item-meta">
-                    <span>
-                      {note.strokeCount}{' '}
-                      {note.strokeCount === 1 ? 'stroke' : 'strokes'}
-                    </span>
-                    <span>{formatUpdatedAt(note.updatedAt)}</span>
-                  </div>
-                </div>
-              )}
-
-              {!isEditing && (
-                <div className="sidebar-item-actions">
-                  <button
-                    type="button"
-                    className="sidebar-row-btn"
-                    title="Rename note"
-                    aria-label={`Rename ${note.title}`}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      startRename(note);
-                    }}
-                  >
-                    <svg
-                      className="sidebar-mini-icon"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="2"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      aria-hidden="true"
-                    >
-                      <path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" />
-                    </svg>
-                  </button>
-
-                  <button
-                    type="button"
-                    className="sidebar-row-btn is-danger"
-                    title="Delete note"
-                    aria-label={`Delete ${note.title}`}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onDeleteNote(note.id);
-                    }}
-                  >
-                    <svg
-                      className="sidebar-mini-icon"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="2"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      aria-hidden="true"
-                    >
-                      <path d="M3 6h18" />
-                      <path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2" />
-                      <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
-                    </svg>
-                  </button>
-                </div>
-              )}
-            </li>
-          );
-        })}
-      </ul>
-
-      <div className="sidebar-footer">
-        <div className="sidebar-save-status">
-          <span className={`save-dot is-${saveStatus}`} />
-          <span>
-            {saveStatus === 'saving'
-              ? 'Saving...'
-              : saveStatus === 'error'
-                ? 'Save failed'
-                : 'Saved'}
-          </span>
+              <path d="M12 5v14" />
+              <path d="M5 12h14" />
+            </svg>
+            <span>New</span>
+          </button>
         </div>
-        <span className="sidebar-location" title={storageLocation}>
-          {storageLocation}
-        </span>
+
+        <ul className="library-list">
+          {notes.map((note) => {
+            const isActive = note.id === activeNoteId;
+            const isEditing = editingId === note.id;
+
+            return (
+              <li
+                key={note.id}
+                className={`library-card${isActive ? ' is-active' : ''}`}
+              >
+                {isEditing ? (
+                  <input
+                    ref={inputRef}
+                    type="text"
+                    className="library-rename-input"
+                    value={draftTitle}
+                    aria-label="Rename note"
+                    onChange={(e) => setDraftTitle(e.target.value)}
+                    onBlur={commitRename}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        commitRename();
+                      } else if (e.key === 'Escape') {
+                        e.preventDefault();
+                        cancelRename();
+                      }
+                    }}
+                  />
+                ) : (
+                  <div
+                    className="library-card-main"
+                    role="button"
+                    tabIndex={isOpen ? 0 : -1}
+                    onClick={() => onSelectNote(note.id)}
+                    onDoubleClick={() => startRename(note)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        onSelectNote(note.id);
+                      }
+                    }}
+                  >
+                    <div className="library-card-title">{note.title}</div>
+                    <div className="library-card-meta">
+                      <span>
+                        {note.strokeCount}{' '}
+                        {note.strokeCount === 1 ? 'stroke' : 'strokes'}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span>{formatUpdatedAt(note.updatedAt)}</span>
+                    </div>
+                  </div>
+                )}
+
+                {!isEditing && (
+                  <div className="library-card-actions">
+                    <button
+                      type="button"
+                      className="library-row-btn"
+                      title="Rename note"
+                      aria-label={`Rename ${note.title}`}
+                      tabIndex={isOpen ? 0 : -1}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        startRename(note);
+                      }}
+                    >
+                      <svg
+                        className="library-mini-icon"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        aria-hidden="true"
+                      >
+                        <path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" />
+                      </svg>
+                    </button>
+
+                    <button
+                      type="button"
+                      className="library-row-btn is-danger"
+                      title="Delete note"
+                      aria-label={`Delete ${note.title}`}
+                      tabIndex={isOpen ? 0 : -1}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onDeleteNote(note.id);
+                      }}
+                    >
+                      <svg
+                        className="library-mini-icon"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        aria-hidden="true"
+                      >
+                        <path d="M3 6h18" />
+                        <path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2" />
+                        <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+                      </svg>
+                    </button>
+                  </div>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+
+        <div className="library-footer">
+          <div className="library-location" title={storageLocation}>
+            <svg
+              className="library-mini-icon"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.9"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" />
+            </svg>
+            <span>{storageLocation}</span>
+          </div>
+
+          <button
+            type="button"
+            className="library-row-btn"
+            title="Keyboard Shortcuts"
+            aria-label="Open Keyboard Shortcuts"
+            tabIndex={isOpen ? 0 : -1}
+            onClick={(e) => {
+              onOpenShortcuts();
+              e.currentTarget.blur();
+            }}
+          >
+            <svg
+              className="library-mini-icon"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.9"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <rect x="2" y="4" width="20" height="16" rx="2" />
+              <path d="M6 8h.01" />
+              <path d="M10 8h.01" />
+              <path d="M14 8h.01" />
+              <path d="M18 8h.01" />
+              <path d="M8 12h.01" />
+              <path d="M12 12h.01" />
+              <path d="M16 12h.01" />
+              <path d="M7 16h10" />
+            </svg>
+          </button>
+        </div>
       </div>
     </aside>
   );

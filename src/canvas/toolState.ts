@@ -10,13 +10,13 @@ export const INITIAL_TOOL_STATE: ToolSelectionState = {
   lastWritingTool: 'pen',
 };
 
-function isWritingTool(tool: ToolMode): tool is InkTool {
-  return tool === 'pen' || tool === 'highlighter';
+export function isWritingTool(tool: ToolMode): tool is InkTool {
+  return tool === 'pen' || tool === 'fountain' || tool === 'highlighter';
 }
 
 /**
  * Transitions to an explicitly chosen tool (e.g. clicking a toolbar button).
- * Updates `lastWritingTool` only when switching to `'pen'` or `'highlighter'`.
+ * Updates `lastWritingTool` only when switching to `'pen'`, `'fountain'`, or `'highlighter'`.
  */
 export function selectToolState(
   state: ToolSelectionState,
@@ -38,8 +38,8 @@ export function selectToolState(
 
 /**
  * Toggle behavior for keyboard tool shortcuts backed by `lastWritingTool`:
- * - Pressing `'pen'` or `'highlighter'` activates it and updates `lastWritingTool`
- *   (no-op if it is already active).
+ * - Pressing `'pen'`, `'fountain'`, or `'highlighter'` activates it and updates
+ *   `lastWritingTool` (no-op if it is already active).
  * - Pressing a non-writing tool (`'pan'`, `'lasso'`, `'eraser'`) switches to it
  *   without modifying `lastWritingTool`.
  * - Pressing the shortcut of the already-active non-writing tool returns to

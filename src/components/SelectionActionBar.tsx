@@ -1,12 +1,13 @@
 import { memo, type MouseEvent } from 'react';
-import { COLOR_PRESETS } from '../canvas/stroke.ts';
-import type { SelectionSummary } from '../canvas/types.ts';
-
+import { COLOR_PRESETS, resolveInkDisplayColor } from '../canvas/stroke.ts';
+import type { PaperTheme, SelectionSummary } from '../canvas/types.ts';
 import type { ShortcutMap } from '../settings/shortcuts.ts';
 
 interface SelectionActionBarProps {
   selection: SelectionSummary;
   shortcuts: ShortcutMap;
+  theme: PaperTheme;
+  sidebarOpen: boolean;
   onRecolor: (color: string) => void;
   onDuplicate: () => void;
   onDelete: () => void;
@@ -19,6 +20,8 @@ function blurAfterClick(event: MouseEvent<HTMLButtonElement>): void {
 export const SelectionActionBar = memo(function SelectionActionBar({
   selection,
   shortcuts,
+  theme,
+  sidebarOpen,
   onRecolor,
   onDuplicate,
   onDelete,
@@ -28,21 +31,24 @@ export const SelectionActionBar = memo(function SelectionActionBar({
     return null;
   }
 
+  const winW = typeof window !== 'undefined' ? window.innerWidth : 1280;
+  const winH = typeof window !== 'undefined' ? window.innerHeight : 800;
+
+  // Keep action bar strictly inside the open canvas stage (never overlapping Library, Topbar, or Bottom Dock)
+  const stageLeft = sidebarOpen ? 268 : 0;
+  const halfBarEst = selection.strokeCount > 0 ? 185 : 105;
+  const minSafeX = stageLeft + halfBarEst + 12;
+  const maxSafeX = Math.max(minSafeX, winW - halfBarEst - 12);
   const centerX = (bounds.minX + bounds.maxX) / 2;
-  const minSafeX = 180;
-  const maxSafeX =
-    typeof window !== 'undefined' ? Math.max(minSafeX, window.innerWidth - 180) : 1000;
   const clampedX = Math.max(minSafeX, Math.min(maxSafeX, centerX));
 
-  // Place above selection box unless it would collide with the top floating toolbar
+  const topSafeMin = 56; // Below 44px TopCommandBar
+  const bottomSafeMax = winH - 134; // Above 58px Studio Dock + 20px bottom gap
   const preferTop = bounds.minY - 52;
   const top =
-    preferTop >= 76
-      ? preferTop
-      : Math.min(
-          (typeof window !== 'undefined' ? window.innerHeight : 800) - 64,
-          bounds.maxY + 14,
-        );
+    preferTop >= topSafeMin
+      ? Math.min(bottomSafeMax, preferTop)
+      : Math.max(topSafeMin, Math.min(bottomSafeMax, bounds.maxY + 14));
 
   return (
     <div
@@ -54,12 +60,12 @@ export const SelectionActionBar = memo(function SelectionActionBar({
     >
       {selection.strokeCount > 0 && (
         <>
-          <div className="color-swatches" role="group" aria-label="Recolor selection">
+          <div className="ink-wells" role="group" aria-label="Recolor selection">
             {COLOR_PRESETS.map((preset) => (
               <button
                 key={preset.value}
                 type="button"
-                className="color-swatch"
+                className="ink-well-btn"
                 title={`Change color to ${preset.name}`}
                 aria-label={`Change color to ${preset.name}`}
                 onClick={(e) => {
@@ -68,31 +74,37 @@ export const SelectionActionBar = memo(function SelectionActionBar({
                 }}
               >
                 <span
-                  className="color-swatch-dot"
-                  style={{ backgroundColor: preset.value }}
+                  className="ink-well-dot"
+                  style={{
+                    backgroundColor: resolveInkDisplayColor(preset.value, theme),
+                  }}
                 />
               </button>
             ))}
           </div>
-          <span className="toolbar-divider" aria-hidden="true" />
+          <span className="dock-divider is-compact" aria-hidden="true" />
         </>
       )}
 
       <button
         type="button"
-        className="toolbar-btn"
-        title={shortcuts['action.duplicate'] ? `Duplicate selection (${shortcuts['action.duplicate']})` : 'Duplicate selection'}
+        className="selection-action-btn"
+        title={
+          shortcuts['action.duplicate']
+            ? `Duplicate selection (${shortcuts['action.duplicate']})`
+            : 'Duplicate selection'
+        }
         onClick={(e) => {
           onDuplicate();
           blurAfterClick(e);
         }}
       >
         <svg
-          className="toolbar-icon"
+          className="topbar-icon"
           viewBox="0 0 24 24"
           fill="none"
           stroke="currentColor"
-          strokeWidth="1.9"
+          strokeWidth="1.85"
           strokeLinecap="round"
           strokeLinejoin="round"
           aria-hidden="true"
@@ -105,19 +117,23 @@ export const SelectionActionBar = memo(function SelectionActionBar({
 
       <button
         type="button"
-        className="toolbar-btn toolbar-btn-danger"
-        title={shortcuts['action.delete'] ? `Delete selection (${shortcuts['action.delete']})` : 'Delete selection'}
+        className="selection-action-btn is-danger"
+        title={
+          shortcuts['action.delete']
+            ? `Delete selection (${shortcuts['action.delete']})`
+            : 'Delete selection'
+        }
         onClick={(e) => {
           onDelete();
           blurAfterClick(e);
         }}
       >
         <svg
-          className="toolbar-icon"
+          className="topbar-icon"
           viewBox="0 0 24 24"
           fill="none"
           stroke="currentColor"
-          strokeWidth="1.9"
+          strokeWidth="1.85"
           strokeLinecap="round"
           strokeLinejoin="round"
           aria-hidden="true"

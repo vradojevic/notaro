@@ -1,17 +1,25 @@
-import { memo, useEffect, useState } from 'react';
+import { Fragment, memo, useEffect, useState } from 'react';
+import type { PaperTheme } from '../canvas/types.ts';
 import {
   DEFAULT_SHORTCUTS,
   SHORTCUT_DEFINITIONS,
   assignShortcut,
   eventToShortcutString,
-  formatShortcutLabel,
   type ShortcutActionId,
   type ShortcutMap,
 } from '../settings/shortcuts.ts';
 
+export type PreferencesTab = 'inking' | 'shortcuts' | 'appearance' | 'storage';
+
 interface SettingsModalProps {
   isOpen: boolean;
+  initialTab?: PreferencesTab;
   shortcuts: ShortcutMap;
+  penPressureEnabled: boolean;
+  theme: PaperTheme;
+  storageLocation: string;
+  onTogglePenPressure: (enabled: boolean) => void;
+  onChangeTheme: (theme: PaperTheme) => void;
   onChangeShortcuts: (next: ShortcutMap) => void;
   onClose: () => void;
 }
@@ -20,12 +28,36 @@ function getActionLabel(id: ShortcutActionId): string {
   return SHORTCUT_DEFINITIONS.find((d) => d.id === id)?.label ?? id;
 }
 
+function renderSplitKeycaps(binding: string) {
+  if (!binding) {
+    return <span className="kbd-unassigned">Unassigned</span>;
+  }
+  const parts = binding.split('+');
+  return (
+    <span className="kbd-combo">
+      {parts.map((part, idx) => (
+        <Fragment key={`${part}-${idx}`}>
+          {idx > 0 && <span className="kbd-plus">+</span>}
+          <kbd className="kbd-cap">{part}</kbd>
+        </Fragment>
+      ))}
+    </span>
+  );
+}
+
 export const SettingsModal = memo(function SettingsModal({
   isOpen,
+  initialTab = 'inking',
   shortcuts,
+  penPressureEnabled,
+  theme,
+  storageLocation,
+  onTogglePenPressure,
+  onChangeTheme,
   onChangeShortcuts,
   onClose,
 }: SettingsModalProps) {
+  const [activeTab, setActiveTab] = useState<PreferencesTab>(initialTab);
   const [recordingId, setRecordingId] = useState<ShortcutActionId | null>(null);
   const [notice, setNotice] = useState<{
     kind: 'warning' | 'error';
@@ -33,11 +65,13 @@ export const SettingsModal = memo(function SettingsModal({
   } | null>(null);
 
   useEffect(() => {
-    if (!isOpen) {
+    if (isOpen) {
+      setActiveTab(initialTab);
+    } else {
       setRecordingId(null);
       setNotice(null);
     }
-  }, [isOpen]);
+  }, [initialTab, isOpen]);
 
   useEffect(() => {
     if (!isOpen) {
@@ -57,7 +91,6 @@ export const SettingsModal = memo(function SettingsModal({
 
         const binding = eventToShortcutString(event);
         if (!binding) {
-          // Wait for non-modifier key to complete combo
           return;
         }
 
@@ -118,123 +151,302 @@ export const SettingsModal = memo(function SettingsModal({
       }}
     >
       <section
-        className="settings-modal"
+        className="prefs-window"
         role="dialog"
         aria-modal="true"
-        aria-label="Keyboard Shortcuts Settings"
+        aria-label="Preferences"
       >
-        <header className="settings-header">
-          <div>
-            <h2 className="settings-title">Options &amp; Shortcuts</h2>
-            <p className="settings-subtitle">
-              Click any shortcut and press a key or combo. Non-writing tool
-              shortcuts (Pan, Lasso, Eraser) toggle back to your last writing
-              tool when pressed again.
-            </p>
+        {/* Left Navigation Rail */}
+        <nav className="prefs-rail" aria-label="Preferences sections">
+          <div className="prefs-rail-title">Preferences</div>
+          <div className="prefs-rail-list">
+            {(
+              [
+                { id: 'inking', label: 'Inking & Feel' },
+                { id: 'shortcuts', label: 'Shortcuts' },
+                { id: 'appearance', label: 'Appearance' },
+                { id: 'storage', label: 'Storage' },
+              ] as const
+            ).map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                className={`prefs-rail-btn${activeTab === item.id ? ' is-active' : ''}`}
+                onClick={() => {
+                  setActiveTab(item.id);
+                  setRecordingId(null);
+                }}
+              >
+                {item.label}
+              </button>
+            ))}
           </div>
-          <button
-            type="button"
-            className="sidebar-icon-btn"
-            aria-label="Close settings"
-            onClick={onClose}
-          >
-            <svg
-              className="toolbar-icon"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
+        </nav>
+
+        {/* Right Content Pane */}
+        <div className="prefs-pane">
+          <header className="prefs-pane-header">
+            <h2 className="prefs-pane-title">
+              {activeTab === 'inking'
+                ? 'Inking & Feel'
+                : activeTab === 'shortcuts'
+                  ? 'Shortcuts'
+                  : activeTab === 'appearance'
+                    ? 'Appearance'
+                    : 'Storage'}
+            </h2>
+            <button
+              type="button"
+              className="topbar-icon-btn"
+              aria-label="Close Preferences"
+              onClick={onClose}
             >
-              <path d="M18 6 6 18" />
-              <path d="m6 6 12 12" />
-            </svg>
-          </button>
-        </header>
+              <svg
+                className="topbar-icon"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M18 6 6 18" />
+                <path d="m6 6 12 12" />
+              </svg>
+            </button>
+          </header>
 
-        {notice && (
-          <div
-            className={`settings-notice is-${notice.kind}`}
-            role="status"
-          >
-            {notice.text}
-          </div>
-        )}
-
-        <div className="settings-body">
-          <div className="settings-group">
-            <div className="popover-section-title">Tools (Toggle)</div>
-            <div className="shortcut-list">
-              {toolDefs.map((def) => {
-                const isRecording = recordingId === def.id;
-                const binding = shortcuts[def.id];
-                return (
-                  <div key={def.id} className="shortcut-row">
-                    <span className="shortcut-row-label">{def.label}</span>
+          <div className="prefs-pane-body">
+            {activeTab === 'inking' && (
+              <div className="prefs-section-stack">
+                <div className="prefs-card">
+                  <div className="prefs-card-row">
+                    <div className="settings-pref-text">
+                      <span className="prefs-card-title">Pen Pressure</span>
+                      <span className="settings-pref-hint">
+                        Use physical tablet pen pressure for stroke width. When
+                        off, Pen draws uniform lines and Fountain Pen modulates
+                        width by stroke speed.
+                      </span>
+                    </div>
                     <button
                       type="button"
-                      className={`shortcut-keycap${isRecording ? ' is-recording' : ''}${!binding ? ' is-unassigned' : ''}`}
-                      onClick={() => {
-                        setRecordingId(isRecording ? null : def.id);
-                        setNotice(null);
-                      }}
+                      role="switch"
+                      aria-checked={penPressureEnabled}
+                      aria-label="Pen Pressure"
+                      className={`toggle-switch${penPressureEnabled ? ' is-on' : ''}`}
+                      onClick={() => onTogglePenPressure(!penPressureEnabled)}
                     >
-                      {isRecording
-                        ? 'Press a key...'
-                        : formatShortcutLabel(binding)}
+                      <span className="toggle-switch-thumb" />
                     </button>
                   </div>
-                );
-              })}
-            </div>
+
+                  {/* Live visual stroke response diagram */}
+                  <div className="pressure-diagram" aria-hidden="true">
+                    <svg viewBox="0 0 360 54" width="100%" height="54">
+                      {penPressureEnabled ? (
+                        <path
+                          d="M 18 32 C 80 12, 130 42, 195 24 C 250 10, 295 36, 342 22 C 295 40, 250 18, 195 32 C 130 48, 80 17, 18 34 Z"
+                          fill="var(--text-primary)"
+                        />
+                      ) : (
+                        <path
+                          d="M 18 32 C 80 12, 130 42, 195 26 C 250 12, 295 36, 342 24"
+                          fill="none"
+                          stroke="var(--text-primary)"
+                          strokeWidth="4.5"
+                          strokeLinecap="round"
+                        />
+                      )}
+                    </svg>
+                    <span className="pressure-diagram-caption">
+                      {penPressureEnabled
+                        ? 'Variable pressure-sensitive response'
+                        : 'Uniform stroke weight (Fountain Pen still responds to speed)'}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="prefs-info-card">
+                  <span className="prefs-card-title">Smart Tool Toggle</span>
+                  <span className="settings-pref-hint">
+                    Pressing the active shortcut for Pan, Lasso, or Eraser a
+                    second time automatically returns you to your last writing
+                    instrument (Pen, Fountain Pen, or Highlighter).
+                  </span>
+                </div>
+              </div>
+            )}
+
+            {activeTab === 'shortcuts' && (
+              <div className="prefs-section-stack">
+                {notice && (
+                  <div
+                    className={`settings-notice is-${notice.kind}`}
+                    role="status"
+                  >
+                    {notice.text}
+                  </div>
+                )}
+
+                <div className="settings-group">
+                  <div className="popover-section-title">Tools (Toggle)</div>
+                  <div className="shortcut-list">
+                    {toolDefs.map((def) => {
+                      const isRecording = recordingId === def.id;
+                      const binding = shortcuts[def.id];
+                      return (
+                        <div key={def.id} className="shortcut-row">
+                          <span className="shortcut-row-label">{def.label}</span>
+                          <button
+                            type="button"
+                            className={`shortcut-keycap-btn${isRecording ? ' is-recording' : ''}`}
+                            onClick={() => {
+                              setRecordingId(isRecording ? null : def.id);
+                              setNotice(null);
+                            }}
+                          >
+                            {isRecording ? (
+                              <span className="kbd-recording-label">
+                                Press keys…
+                              </span>
+                            ) : (
+                              renderSplitKeycaps(binding)
+                            )}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="settings-group">
+                  <div className="popover-section-title">Actions</div>
+                  <div className="shortcut-list">
+                    {actionDefs.map((def) => {
+                      const isRecording = recordingId === def.id;
+                      const binding = shortcuts[def.id];
+                      return (
+                        <div key={def.id} className="shortcut-row">
+                          <span className="shortcut-row-label">{def.label}</span>
+                          <button
+                            type="button"
+                            className={`shortcut-keycap-btn${isRecording ? ' is-recording' : ''}`}
+                            onClick={() => {
+                              setRecordingId(isRecording ? null : def.id);
+                              setNotice(null);
+                            }}
+                          >
+                            {isRecording ? (
+                              <span className="kbd-recording-label">
+                                Press keys…
+                              </span>
+                            ) : (
+                              renderSplitKeycaps(binding)
+                            )}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {activeTab === 'appearance' && (
+              <div className="prefs-section-stack">
+                <div className="theme-mockup-grid">
+                  <button
+                    type="button"
+                    className={`theme-mockup-card${theme === 'light' ? ' is-active' : ''}`}
+                    onClick={() => onChangeTheme('light')}
+                  >
+                    <div className="theme-mockup-preview is-light" aria-hidden="true">
+                      <div className="mockup-topbar" />
+                      <div className="mockup-body">
+                        <div className="mockup-sidebar" />
+                        <div className="mockup-canvas">
+                          <div className="mockup-dock" />
+                        </div>
+                      </div>
+                    </div>
+                    <div className="theme-mockup-meta">
+                      <span className="prefs-card-title">Atelier Light</span>
+                      <span className="settings-pref-hint">
+                        Warm limestone chrome &amp; archival cotton paper
+                      </span>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    className={`theme-mockup-card${theme === 'dark' ? ' is-active' : ''}`}
+                    onClick={() => onChangeTheme('dark')}
+                  >
+                    <div className="theme-mockup-preview is-dark" aria-hidden="true">
+                      <div className="mockup-topbar" />
+                      <div className="mockup-body">
+                        <div className="mockup-sidebar" />
+                        <div className="mockup-canvas">
+                          <div className="mockup-dock" />
+                        </div>
+                      </div>
+                    </div>
+                    <div className="theme-mockup-meta">
+                      <span className="prefs-card-title">Studio Obsidian</span>
+                      <span className="settings-pref-hint">
+                        Matte graphite chrome &amp; deep obsidian paper
+                      </span>
+                    </div>
+                  </button>
+                </div>
+
+                <div className="prefs-info-card">
+                  <span className="prefs-card-title">Adaptive Sumi Ink</span>
+                  <span className="settings-pref-hint">
+                    Default dark ink automatically renders as warm off-white on
+                    Studio Obsidian paper without altering saved note files.
+                  </span>
+                </div>
+              </div>
+            )}
+
+            {activeTab === 'storage' && (
+              <div className="prefs-section-stack">
+                <div className="prefs-card">
+                  <span className="prefs-card-title">Local Storage Location</span>
+                  <span className="settings-pref-hint">
+                    All notes and pasted images are stored 100% locally on your
+                    machine with automatic debounced saving (~1s after edits).
+                  </span>
+                  <div className="storage-path-box">{storageLocation}</div>
+                </div>
+              </div>
+            )}
           </div>
 
-          <div className="settings-group">
-            <div className="popover-section-title">Actions</div>
-            <div className="shortcut-list">
-              {actionDefs.map((def) => {
-                const isRecording = recordingId === def.id;
-                const binding = shortcuts[def.id];
-                return (
-                  <div key={def.id} className="shortcut-row">
-                    <span className="shortcut-row-label">{def.label}</span>
-                    <button
-                      type="button"
-                      className={`shortcut-keycap${isRecording ? ' is-recording' : ''}${!binding ? ' is-unassigned' : ''}`}
-                      onClick={() => {
-                        setRecordingId(isRecording ? null : def.id);
-                        setNotice(null);
-                      }}
-                    >
-                      {isRecording
-                        ? 'Press a key...'
-                        : formatShortcutLabel(binding)}
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
+          <footer className="prefs-footer">
+            {activeTab === 'shortcuts' ? (
+              <button
+                type="button"
+                className="settings-reset-btn"
+                onClick={handleResetDefaults}
+              >
+                Reset to defaults
+              </button>
+            ) : (
+              <span />
+            )}
+            <button
+              type="button"
+              className="settings-done-btn"
+              onClick={onClose}
+            >
+              Done
+            </button>
+          </footer>
         </div>
-
-        <footer className="settings-footer">
-          <button
-            type="button"
-            className="settings-reset-btn"
-            onClick={handleResetDefaults}
-          >
-            Reset to defaults
-          </button>
-          <button
-            type="button"
-            className="settings-done-btn"
-            onClick={onClose}
-          >
-            Done
-          </button>
-        </footer>
       </section>
     </div>
   );

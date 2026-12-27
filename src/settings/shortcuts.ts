@@ -1,5 +1,6 @@
 export type ShortcutActionId =
   | 'tool.pen'
+  | 'tool.fountain'
   | 'tool.highlighter'
   | 'tool.eraser'
   | 'tool.lasso'
@@ -21,6 +22,12 @@ export interface ShortcutDefinition {
 
 export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
   { id: 'tool.pen', label: 'Pen', group: 'Tools', defaultBinding: 'P' },
+  {
+    id: 'tool.fountain',
+    label: 'Fountain Pen',
+    group: 'Tools',
+    defaultBinding: 'F',
+  },
   {
     id: 'tool.highlighter',
     label: 'Highlighter',
@@ -54,6 +61,7 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
 
 export const DEFAULT_SHORTCUTS: ShortcutMap = {
   'tool.pen': 'P',
+  'tool.fountain': 'F',
   'tool.highlighter': 'M',
   'tool.eraser': 'E',
   'tool.lasso': 'L',

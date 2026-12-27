@@ -16,39 +16,61 @@ import type {
 interface PaperPalette {
   readonly paper: string;
   readonly dot: string;
-  readonly gridLine: string;
+  readonly gridMinor: string;
+  readonly gridMajor: string;
   readonly ruledLine: string;
 }
 
 const PAPER_PALETTES: Record<PaperTheme, PaperPalette> = {
   light: {
-    paper: '#fbfbfa',
-    dot: '#cccdc8',
-    gridLine: '#e8e8e4',
-    ruledLine: '#dde2ec',
+    paper: '#FCFBF8',
+    dot: 'rgba(28, 25, 23, 0.22)',
+    gridMinor: 'rgba(28, 25, 23, 0.048)',
+    gridMajor: 'rgba(28, 25, 23, 0.095)',
+    ruledLine: 'rgba(28, 25, 23, 0.09)',
   },
   dark: {
-    paper: '#17181c',
-    dot: '#3a3e48',
-    gridLine: '#262932',
-    ruledLine: '#272c38',
+    paper: '#0E0E10',
+    dot: 'rgba(255, 255, 255, 0.20)',
+    gridMinor: 'rgba(255, 255, 255, 0.04)',
+    gridMajor: 'rgba(255, 255, 255, 0.082)',
+    ruledLine: 'rgba(255, 255, 255, 0.085)',
   },
 };
 
-const BASE_GRID_SPACING = 32;
-const MIN_SCREEN_GRID_SPACING = 22;
+const BASE_GRID_SPACING = 24;
+const MAJOR_GRID_INTERVAL = 5;
+const MIN_SCREEN_GRID_SPACING = 20;
 const DOT_TILE_SIZE = 256;
-const MAX_VECTOR_DOT_COUNT = 600;
-const SELECTION_COLOR = '#2563eb';
+const MAX_VECTOR_DOT_COUNT = 1200;
+const SELECTION_COLOR = '#C8552E';
 const HANDLE_SIZE_PX = 9;
 
 /**
- * Minimum effective pixel ratio for crisp 2x supersampled antialiasing on 1x/1.25x/1.5x displays.
- * Extra supersampling above native DPR is capped within a GPU-safe pixel budget so FPS stays smooth.
+ * Exact 2x integer physical supersampling (true 2x2 hardware bilinear box-filter SSAA).
+ * IMPORTANT: Chromium/WebView2 composites <canvas> textures with a single-tap 2x2
+ * bilinear filter (no mipmaps). Exact 2x averages all 4 sub-pixels cleanly (0.25 each),
+ * whereas 3x or fractional multipliers skip texels and introduce shimmering/aliasing.
  */
-export const MIN_SUPERSAMPLE_DPR = 2;
-const MAX_SUPERSAMPLE_PIXELS = 4096 * 2304; // ~9.4M pixels (full 2x on 1080p, safe on 1440p/4K)
-const MAX_SUPERSAMPLE_DIM = 4096;
+const MAX_INTEGER_SSAA_DIM = 5120;
+const MAX_INTEGER_SSAA_PIXELS = 5120 * 2880; // Covers exact 2x physical SSAA up to 1440p
+
+/**
+ * Below this screen-space stroke diameter (in CSS px), switch from variable-width
+ * ribbon fill to pre-filtered anti-aliased C1 Bezier centerline rendering so deeply
+ * zoomed-out handwriting stays smooth and continuous with zero pixel stair-stepping.
+ */
+const ZOOM_OUT_PREFILTER_THRESHOLD_PX = 1.75;
+const ZOOM_OUT_MIN_AA_WIDTH_PX = 1.25;
+
+/**
+ * Ultra-fine screen-space outer edge anti-aliasing feather applied strictly on clean
+ * non-overlapping single-contour opaque ink ribbons (adds only ~0.22px per side at
+ * 24% alpha to smooth diagonal stair-steps into photographic 256-level transitions
+ * without blurring or visibly thickening the line).
+ */
+const EDGE_AA_FRINGE_SCREEN_PX = 0.45;
+const EDGE_AA_FRINGE_ALPHA = 0.24;
 
 export interface BackingStoreSize {
   readonly width: number;
@@ -56,6 +78,7 @@ export interface BackingStoreSize {
   readonly scaleX: number;
   readonly scaleY: number;
   readonly effectiveDpr: number;
+  readonly ssaaMultiplier: 1 | 2;
 }
 
 export interface CanvasMetrics {
@@ -74,7 +97,7 @@ export interface ActiveOverlayState {
   readonly transformPreview: SelectionTransformPreview | null;
 }
 
-// Offscreen dot tile canvases cached per theme (used only when zoomed far out with >600 dots)
+// Offscreen dot tile canvases cached per theme (used only on extreme zoom-out with >1200 dots)
 const dotTileCache: Partial<Record<PaperTheme, HTMLCanvasElement>> = {};
 
 function getDotTileCanvas(theme: PaperTheme): HTMLCanvasElement {
@@ -99,10 +122,12 @@ function getDotTileCanvas(theme: PaperTheme): HTMLCanvasElement {
 }
 
 /**
- * Computes optimal physical backing-store dimensions for crisp vector rendering:
- * - Always at least native device pixel resolution (using devicePixelContentBoxSize when available).
- * - Applies >=2x supersampling on low-DPI (1x/1.25x/1.5x) displays for razor-sharp antialiasing,
- *   capped safely to avoid GPU texture bloat on ultra-wide / 4K displays.
+ * Computes optimal physical backing-store dimensions using an EXACT 2x or 1x integer
+ * multiplier of the monitor's physical pixel dimensions:
+ * - On 1080p and 1440p monitors (at 100%, 125%, 150%, 175% Windows scaling),
+ *   applies exact 2x physical SSAA so every physical monitor pixel maps to an
+ *   exact 2x2 backing texel quad (true 4-sample hardware bilinear box-filter AA).
+ * - On 4K+ monitors (already dpr >= 2 native density), uses exact 1x physical pixels.
  */
 export function computeBackingStoreSize(
   cssWidth: number,
@@ -110,7 +135,6 @@ export function computeBackingStoreSize(
   dpr: number,
   deviceBoxWidth?: number,
   deviceBoxHeight?: number,
-  minSupersample: number = MIN_SUPERSAMPLE_DPR,
 ): BackingStoreSize {
   const safeW = Math.max(1, cssWidth);
   const safeH = Math.max(1, cssHeight);
@@ -125,21 +149,15 @@ export function computeBackingStoreSize(
       ? Math.round(deviceBoxHeight)
       : Math.round(safeH * safeDpr);
 
-  const desiredScale = Math.max(safeDpr, minSupersample);
-  const budgetScaleByPixels = Math.sqrt(MAX_SUPERSAMPLE_PIXELS / (safeW * safeH));
-  const budgetScaleByDim = Math.min(
-    MAX_SUPERSAMPLE_DIM / safeW,
-    MAX_SUPERSAMPLE_DIM / safeH,
-  );
-  const cappedSupersampleScale = Math.min(
-    desiredScale,
-    budgetScaleByPixels,
-    budgetScaleByDim,
-  );
+  const canUse2xPhysical =
+    safeDpr < 2 &&
+    nativeW * 2 <= MAX_INTEGER_SSAA_DIM &&
+    nativeH * 2 <= MAX_INTEGER_SSAA_DIM &&
+    nativeW * nativeH * 4 <= MAX_INTEGER_SSAA_PIXELS;
 
-  // Never drop below native physical pixel count
-  const width = Math.max(nativeW, Math.round(safeW * cappedSupersampleScale));
-  const height = Math.max(nativeH, Math.round(safeH * cappedSupersampleScale));
+  const ssaaMultiplier: 1 | 2 = canUse2xPhysical ? 2 : 1;
+  const width = Math.max(1, nativeW * ssaaMultiplier);
+  const height = Math.max(1, nativeH * ssaaMultiplier);
   const scaleX = width / safeW;
   const scaleY = height / safeH;
 
@@ -149,6 +167,7 @@ export function computeBackingStoreSize(
     scaleX,
     scaleY,
     effectiveDpr: (scaleX + scaleY) / 2,
+    ssaaMultiplier,
   };
 }
 
@@ -221,11 +240,11 @@ function renderDotGrid(
   const cols = Math.floor((endX - startX) / gridSpacing) + 1;
   const rows = Math.floor((endY - startY) / gridSpacing) + 1;
 
-  // Render pure vector dots directly when dot count is modest (zero bitmap magnification on zoom-in)
+  // Render pure sub-pixel vector dots directly whenever dot count is reasonable
   if (cols * rows <= MAX_VECTOR_DOT_COUNT) {
     setScreenTransform(ctx, metrics);
     ctx.fillStyle = PAPER_PALETTES[theme].dot;
-    const dotRadius = Math.max(1, Math.min(1.8, (gridSpacing * camera.zoom) * 0.036));
+    const dotRadius = Math.max(1, Math.min(1.8, gridSpacing * camera.zoom * 0.036));
 
     ctx.beginPath();
     for (let wx = startX; wx <= endX; wx += gridSpacing) {
@@ -240,7 +259,7 @@ function renderDotGrid(
     return;
   }
 
-  // High-density zoom-out fallback: crisp 256x256 GPU-tiled pattern
+  // Extreme zoom-out fallback: crisp 256x256 GPU-tiled pattern
   const tile = getDotTileCanvas(theme);
   const pattern = ctx.createPattern(tile, 'repeat');
 
@@ -286,28 +305,46 @@ function renderSquareGrid(
   theme: PaperTheme,
 ): void {
   const gridSpacing = getAdaptiveSpacing(camera.zoom, BASE_GRID_SPACING);
-  const startX = Math.floor(viewportBounds.minX / gridSpacing) * gridSpacing;
-  const endX = Math.ceil(viewportBounds.maxX / gridSpacing) * gridSpacing;
-  const startY = Math.floor(viewportBounds.minY / gridSpacing) * gridSpacing;
-  const endY = Math.ceil(viewportBounds.maxY / gridSpacing) * gridSpacing;
+  const startIdxX = Math.floor(viewportBounds.minX / gridSpacing);
+  const endIdxX = Math.ceil(viewportBounds.maxX / gridSpacing);
+  const startIdxY = Math.floor(viewportBounds.minY / gridSpacing);
+  const endIdxY = Math.ceil(viewportBounds.maxY / gridSpacing);
 
   setScreenTransform(ctx, metrics);
-  ctx.strokeStyle = PAPER_PALETTES[theme].gridLine;
   ctx.lineWidth = 1;
-  ctx.beginPath();
 
-  for (let wx = startX; wx <= endX; wx += gridSpacing) {
-    const sx = Math.round(wx * camera.zoom + camera.x) + 0.5;
+  // Minor grid lines
+  ctx.strokeStyle = PAPER_PALETTES[theme].gridMinor;
+  ctx.beginPath();
+  for (let ix = startIdxX; ix <= endIdxX; ix += 1) {
+    if (ix % MAJOR_GRID_INTERVAL === 0) continue;
+    const sx = Math.round(ix * gridSpacing * camera.zoom + camera.x) + 0.5;
     ctx.moveTo(sx, 0);
     ctx.lineTo(sx, metrics.cssHeight);
   }
-
-  for (let wy = startY; wy <= endY; wy += gridSpacing) {
-    const sy = Math.round(wy * camera.zoom + camera.y) + 0.5;
+  for (let iy = startIdxY; iy <= endIdxY; iy += 1) {
+    if (iy % MAJOR_GRID_INTERVAL === 0) continue;
+    const sy = Math.round(iy * gridSpacing * camera.zoom + camera.y) + 0.5;
     ctx.moveTo(0, sy);
     ctx.lineTo(metrics.cssWidth, sy);
   }
+  ctx.stroke();
 
+  // Major architectural grid lines every 5th division
+  ctx.strokeStyle = PAPER_PALETTES[theme].gridMajor;
+  ctx.beginPath();
+  for (let ix = startIdxX; ix <= endIdxX; ix += 1) {
+    if (ix % MAJOR_GRID_INTERVAL !== 0) continue;
+    const sx = Math.round(ix * gridSpacing * camera.zoom + camera.x) + 0.5;
+    ctx.moveTo(sx, 0);
+    ctx.lineTo(sx, metrics.cssHeight);
+  }
+  for (let iy = startIdxY; iy <= endIdxY; iy += 1) {
+    if (iy % MAJOR_GRID_INTERVAL !== 0) continue;
+    const sy = Math.round(iy * gridSpacing * camera.zoom + camera.y) + 0.5;
+    ctx.moveTo(0, sy);
+    ctx.lineTo(metrics.cssWidth, sy);
+  }
   ctx.stroke();
 }
 
@@ -336,11 +373,70 @@ function renderRuledLines(
   ctx.stroke();
 }
 
+/**
+ * Renders an opaque Pen or Fountain Pen stroke with multi-stage smooth anti-aliasing:
+ * - At normal / zoomed-in scales (`screenDiameter >= 1.75px`): fills the single-contour
+ *   C1 quadratic Bezier ribbon into our exact 2x2 physical SSAA backing store, then adds
+ *   a razor-thin screen-space AA edge feather (0.45px total, 24% alpha) along the clean
+ *   contour so diagonal curves look silky smooth with zero pixel stair-stepping.
+ * - When zoomed out (`screenDiameter < 1.75px`): switches smoothly to pre-filtered
+ *   anti-aliasing along the continuous C1 Bezier centerline (`centerPath2d`), keeping
+ *   screen width >= 1.25px while modulating optical alpha so thin strokes stay silky
+ *   smooth and continuous at any zoom-out level.
+ */
+function drawOpaqueInkStroke(
+  ctx: CanvasRenderingContext2D,
+  path2d: Path2D,
+  centerPath2d: Path2D,
+  size: number,
+  displayColor: string,
+  effectiveZoom: number,
+  isFountain: boolean,
+): void {
+  const screenDiameter = size * effectiveZoom;
+  if (screenDiameter >= ZOOM_OUT_PREFILTER_THRESHOLD_PX) {
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = displayColor;
+    ctx.fill(path2d);
+
+    if (isFountain) {
+      // Keep oblique chisel edges crisp with mitered joins and a finer AA fringe
+      ctx.lineJoin = 'miter';
+      ctx.miterLimit = 2.5;
+      ctx.lineCap = 'butt';
+      ctx.globalAlpha = 0.2;
+      ctx.strokeStyle = displayColor;
+      ctx.lineWidth = 0.35 / Math.max(0.05, effectiveZoom);
+      ctx.stroke(path2d);
+    } else {
+      ctx.lineJoin = 'round';
+      ctx.lineCap = 'round';
+      ctx.globalAlpha = EDGE_AA_FRINGE_ALPHA;
+      ctx.strokeStyle = displayColor;
+      ctx.lineWidth = EDGE_AA_FRINGE_SCREEN_PX / Math.max(0.05, effectiveZoom);
+      ctx.stroke(path2d);
+    }
+    ctx.globalAlpha = 1;
+    return;
+  }
+
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+  const aaScreenWidth = Math.max(screenDiameter, ZOOM_OUT_MIN_AA_WIDTH_PX);
+  const coverageRatio = Math.max(0.05, screenDiameter / ZOOM_OUT_MIN_AA_WIDTH_PX);
+  ctx.globalAlpha = Math.max(0.45, Math.min(1, Math.pow(coverageRatio, 0.5)));
+  ctx.strokeStyle = displayColor;
+  ctx.lineWidth = aaScreenWidth / Math.max(0.05, effectiveZoom);
+  ctx.stroke(centerPath2d);
+  ctx.globalAlpha = 1;
+}
+
 function renderStrokesTwoPass(
   ctx: CanvasRenderingContext2D,
   strokes: readonly RenderStroke[],
   viewportBounds: BoundingBox | null,
   theme: PaperTheme,
+  effectiveZoom: number,
   hiddenIds?: ReadonlySet<string>,
 ): void {
   // Pass 1: Highlighters (semi-transparent, beneath pen ink)
@@ -354,16 +450,27 @@ function renderStrokesTwoPass(
     ctx.fill(stroke.path2d);
   }
 
-  // Pass 2: Pen ink (opaque, sharp on top)
-  ctx.globalAlpha = 1;
+  // Pass 2: Pen & Fountain Pen ink (opaque, crisp on top)
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
   for (let i = 0; i < strokes.length; i += 1) {
     const stroke = strokes[i];
     if (!stroke || stroke.tool === 'highlighter') continue;
     if (hiddenIds?.has(stroke.id)) continue;
     if (viewportBounds && !boundsIntersect(stroke.bounds, viewportBounds)) continue;
-    ctx.fillStyle = resolveInkDisplayColor(stroke.style.color, theme);
-    ctx.fill(stroke.path2d);
+
+    const displayColor = resolveInkDisplayColor(stroke.style.color, theme);
+    drawOpaqueInkStroke(
+      ctx,
+      stroke.path2d,
+      stroke.centerPath2d,
+      stroke.style.size,
+      displayColor,
+      effectiveZoom,
+      stroke.tool === 'fountain',
+    );
   }
+  ctx.globalAlpha = 1;
 }
 
 /**
@@ -431,6 +538,7 @@ export function renderBaseLayer(
     strokes,
     viewportBounds,
     background.theme,
+    camera.zoom,
     hiddenStrokeIds,
   );
 }
@@ -498,7 +606,13 @@ export function renderActiveLayer(
     }
 
     if (overlay.movingStrokes) {
-      renderStrokesTwoPass(ctx, overlay.movingStrokes, null, theme);
+      renderStrokesTwoPass(
+        ctx,
+        overlay.movingStrokes,
+        null,
+        theme,
+        camera.zoom * t.scale,
+      );
     }
     ctx.restore();
   }
@@ -506,12 +620,27 @@ export function renderActiveLayer(
   // 2. Active in-progress ink stroke
   if (overlay.activeStroke) {
     setWorldTransform(ctx, metrics, camera);
-    ctx.globalAlpha = overlay.activeStroke.style.opacity;
-    ctx.fillStyle = resolveInkDisplayColor(
+    const displayColor = resolveInkDisplayColor(
       overlay.activeStroke.style.color,
       theme,
     );
-    ctx.fill(overlay.activeStroke.path2d);
+    if (overlay.activeStroke.tool === 'highlighter') {
+      ctx.globalAlpha = overlay.activeStroke.style.opacity;
+      ctx.fillStyle = displayColor;
+      ctx.fill(overlay.activeStroke.path2d);
+    } else {
+      ctx.lineJoin = 'round';
+      ctx.lineCap = 'round';
+      drawOpaqueInkStroke(
+        ctx,
+        overlay.activeStroke.path2d,
+        overlay.activeStroke.centerPath2d,
+        overlay.activeStroke.style.size,
+        displayColor,
+        camera.zoom,
+        overlay.activeStroke.tool === 'fountain',
+      );
+    }
     ctx.globalAlpha = 1;
   }
 
@@ -530,7 +659,7 @@ export function renderActiveLayer(
         ctx.lineTo(pt.x * camera.zoom + camera.x, pt.y * camera.zoom + camera.y);
       }
       ctx.closePath();
-      ctx.fillStyle = 'rgba(37, 99, 235, 0.08)';
+      ctx.fillStyle = 'rgba(200, 85, 46, 0.09)';
       ctx.fill();
       ctx.strokeStyle = SELECTION_COLOR;
       ctx.lineWidth = 1.5;
@@ -555,7 +684,7 @@ export function renderActiveLayer(
     ctx.save();
     setScreenTransform(ctx, metrics);
 
-    ctx.fillStyle = 'rgba(37, 99, 235, 0.04)';
+    ctx.fillStyle = 'rgba(200, 85, 46, 0.05)';
     ctx.fillRect(tl.x, tl.y, rectW, rectH);
 
     ctx.strokeStyle = SELECTION_COLOR;

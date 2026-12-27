@@ -150,7 +150,20 @@ function parseStroke(raw: unknown): StrokeData | null {
     return null;
   }
 
-  const tool: InkTool = obj.tool === 'highlighter' ? 'highlighter' : 'pen';
+  const tool: InkTool =
+    obj.tool === 'highlighter'
+      ? 'highlighter'
+      : obj.tool === 'fountain'
+        ? 'fountain'
+        : 'pen';
+  const pointerType = normalizePointerType(
+    typeof obj.pointerType === 'string' ? obj.pointerType : 'unknown',
+  );
+  // Preserve per-stroke simulatePressure; fall back to legacy behavior for older notes
+  const simulatePressure =
+    typeof obj.simulatePressure === 'boolean'
+      ? obj.simulatePressure
+      : pointerType !== 'pen';
   const rawStyle =
     obj.style && typeof obj.style === 'object'
       ? (obj.style as Record<string, unknown>)
@@ -192,9 +205,8 @@ function parseStroke(raw: unknown): StrokeData | null {
   return {
     id: obj.id,
     tool,
-    pointerType: normalizePointerType(
-      typeof obj.pointerType === 'string' ? obj.pointerType : 'unknown',
-    ),
+    pointerType,
+    simulatePressure,
     style,
     points,
     bounds,
